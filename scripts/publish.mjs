@@ -87,25 +87,39 @@ export async function readFile(name) {
   }
 }
 
+// stats-updater.json is changed several times at the end of a run (the voices, the news, the run
+// list), seconds apart. Cloudflare can serve a copy up to a minute old just after a write, so
+// reading it back each time lost the earlier change (today's Claude cost came out as $0). One
+// copy is kept here for the whole run instead, and the changes go out one after another.
+let statsCopy = null;
+let statsQueue = Promise.resolve();
+function changeStats(change) {
+  const next = statsQueue.then(async () => {
+    statsCopy ||= (await readFile('stats-updater.json')) || { months: {}, days: {} };
+    statsCopy.months ||= {}; statsCopy.days ||= {};
+    change(statsCopy);
+    statsCopy.updated = new Date().toISOString();
+    return publishFile('stats-updater.json', statsCopy);
+  });
+  statsQueue = next.catch(() => {});
+  return next;
+}
+
 /** Adds to this month's and today's counters in stats-updater.json (shown on the service's /stats page). */
-export async function addStats(counts) {
-  const now = new Date();
-  const month = now.toISOString().slice(0, 7), day = now.toISOString().slice(0, 10);
-  const stats = (await readFile('stats-updater.json')) || { months: {}, days: {} };
-  for (const [bucket, key] of [['months', month], ['days', day]]) {
-    const b = (stats[bucket][key] ||= {});
-    for (const [k, v] of Object.entries(counts)) b[k] = (b[k] || 0) + (Number(v) || 0);
-  }
-  // keep 62 days of daily numbers
-  stats.days = Object.fromEntries(Object.entries(stats.days).sort().slice(-62));
-  stats.updated = now.toISOString();
-  return publishFile('stats-updater.json', stats);
+export function addStats(counts) {
+  return changeStats((stats) => {
+    const now = new Date();
+    const month = now.toISOString().slice(0, 7), day = now.toISOString().slice(0, 10);
+    for (const [bucket, key] of [['months', month], ['days', day]]) {
+      const b = (stats[bucket][key] ||= {});
+      for (const [k, v] of Object.entries(counts)) b[k] = (b[k] || 0) + (Number(v) || 0);
+    }
+    // keep 62 days of daily numbers
+    stats.days = Object.fromEntries(Object.entries(stats.days).sort().slice(-62));
+  });
 }
 
 /** Adds one update run to stats-updater.json's list (the last 120), for the stats page. */
-export async function addRun(run) {
-  const stats = (await readFile('stats-updater.json')) || { months: {}, days: {} };
-  stats.runList = [run, ...(stats.runList || [])].slice(0, 120);
-  stats.updated = new Date().toISOString();
-  return publishFile('stats-updater.json', stats);
+export function addRun(run) {
+  return changeStats((stats) => { stats.runList = [run, ...(stats.runList || [])].slice(0, 120); });
 }

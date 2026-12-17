@@ -106,6 +106,10 @@ export default {
       return json({ ok: true });
     }
 
+    if (url.pathname === "/usage" && request.method === "POST") {
+      return saveUsage(request, env);
+    }
+
     if (url.pathname === "/stats" && request.method === "GET") {
       return statsPage(env);
     }
@@ -491,6 +495,88 @@ async function gatherStats(env) {
       paywalled: { checked: u.paywalled_checked || 0, found: u.paywalled_found || 0, pictures: u.paywalled_pictures || 0, rewritten: u.paywalled_rewritten || 0,
         viaAI: u.paywalled_ai || 0, rechecked: u.paywalled_rechecked || 0 } },
     days: perDay,
+    usage: await usageStats(env, now),
+  };
+}
+
+// ---- Anonymous app use (as in Jeroboam): one record per install number and day, replaced as the
+// day goes on, kept 120 days. Only totals ever leave the service (no install numbers, no location).
+//   POST /usage {day, seconds, sessions, listened, tabs, events, visits, version, plus, tf}
+//   header x-scout-device: the app's random install number
+async function saveUsage(request, env) {
+  const device = String(request.headers.get("x-scout-device") || "");
+  if (!/^[0-9A-Fa-f-]{20,64}$/.test(device)) return json({ error: "device" }, 400);
+  let b;
+  try { b = await request.json(); } catch { return json({ error: "json" }, 400); }
+  const day = String(b.day || "");
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) return json({ error: "day" }, 400);
+  const num = (v, max) => Math.max(0, Math.min(Number(v) || 0, max));
+  const small = (o, n) => Object.fromEntries(Object.entries(o || {}).slice(0, n).map(([k, v]) => [String(k).slice(0, 40), num(v, 86400)]));
+  const events = small(b.events, 120);
+  const tabs = small(b.tabs, 8);
+  const visits = (Array.isArray(b.visits) ? b.visits : []).slice(0, 60).map((v) => [String(v?.[0] || "").slice(0, 5), num(v?.[1], 86400)]);
+  const rec = { seconds: num(b.seconds, 86400), sessions: num(b.sessions, 500), listened: num(b.listened, 86400), tabs, events, visits,
+    version: String(b.version || "").slice(0, 12), plus: !!b.plus, tf: !!b.tf };
+  // a compact copy in the key's metadata, so the totals need no extra reads
+  const sum = (pre) => Object.entries(events).filter(([k]) => k.startsWith(pre)).reduce((a, [, v]) => a + v, 0);
+  const hours = Array(24).fill(0);
+  for (const [t] of visits) { const h = Number(t.slice(0, 2)); if (h >= 0 && h < 24) hours[h]++; }
+  const meta = { s: rec.seconds, n: rec.sessions, l: rec.listened, st: events.story || 0, ab: events["audio:briefing"] || 0,
+    as: events["audio:story"] || 0, k: events.stock || 0, b: sum("briefing:"), sv: events.save || 0, o: events.offer || 0, bo: events.bought || 0,
+    ln: sum("link:"), ob: events.onboarded || 0, t: [tabs.today || 0, tabs.briefings || 0, tabs.stocks || 0, tabs.history || 0], h: hours,
+    p: rec.plus ? 1 : 0, tf: rec.tf ? 1 : 0, v: rec.version,
+    sec: ["Tech", "Finance", "World", "Fashion", "For you"].map((x) => events["briefing:" + x] || 0) };
+  await env.REQUESTS.put(`usage:${day}:${device}`, JSON.stringify(rec), { expirationTtl: 120 * 86400, metadata: meta });
+  return json({ ok: true });
+}
+
+/** Totals for the owner's page: the last 30 days (people, openings, time, what they did), and when in the day. */
+async function usageStats(env, now) {
+  // worked out at most every 10 minutes (each time reads 30 days of keys)
+  const cached = await env.REQUESTS.get("cache:usage", "json");
+  if (cached) return cached;
+  const out = await usageTotals(env, now);
+  await env.REQUESTS.put("cache:usage", JSON.stringify(out), { expirationTtl: 600 });
+  return out;
+}
+
+async function usageTotals(env, now) {
+  const days = [...Array(30)].map((_, k) => new Date(now.getTime() - k * 86400e3).toISOString().slice(0, 10));
+  const seen = new Map();   // install number -> first day seen in these 30 days
+  const rows = [];
+  const hours = Array(24).fill(0);
+  for (const day of [...days].reverse()) {
+    let cursor, keys = [];
+    do {
+      const page = await env.REQUESTS.list({ prefix: `usage:${day}:`, cursor });
+      keys = keys.concat(page.keys);
+      cursor = page.list_complete ? null : page.cursor;
+    } while (cursor && keys.length < 5000);
+    const r = { day, people: 0, newPeople: 0, sessions: 0, seconds: 0, listened: 0, stories: 0, briefings: 0, audioBriefings: 0, audioStories: 0,
+      stocks: 0, saves: 0, offers: 0, bought: 0, links: 0, onboarded: 0, plus: 0, testflight: 0,
+      tabs: { today: 0, briefings: 0, stocks: 0, history: 0 }, sections: { Tech: 0, Finance: 0, World: 0, Fashion: 0, "For you": 0 } };
+    for (const k of keys) {
+      const m = k.metadata || {};
+      const device = k.name.split(":")[2];
+      if (!seen.has(device)) { seen.set(device, day); r.newPeople++; }
+      r.people++; r.sessions += m.n || 0; r.seconds += m.s || 0; r.listened += m.l || 0; r.stories += m.st || 0; r.briefings += m.b || 0;
+      r.audioBriefings += m.ab || 0; r.audioStories += m.as || 0; r.stocks += m.k || 0; r.saves += m.sv || 0; r.offers += m.o || 0;
+      r.bought += m.bo || 0; r.links += m.ln || 0; r.onboarded += m.ob || 0; r.plus += m.p || 0; r.testflight += m.tf || 0;
+      ["today", "briefings", "stocks", "history"].forEach((t, i) => { r.tabs[t] += (m.t || [])[i] || 0; });
+      ["Tech", "Finance", "World", "Fashion", "For you"].forEach((t, i) => { r.sections[t] += (m.sec || [])[i] || 0; });
+      if (day === days[0]) (m.h || []).forEach((n, i) => { hours[i] += n; });
+    }
+    r.avgMinutes = r.people ? +(r.seconds / r.people / 60).toFixed(1) : 0;
+    rows.push(r);
+  }
+  rows.reverse();
+  const total = (f) => rows.reduce((a, r) => a + f(r), 0);
+  return {
+    days: rows,
+    today: { ...rows[0], hours },
+    month: { people: seen.size, sessions: total((r) => r.sessions), hours: +(total((r) => r.seconds) / 3600).toFixed(1),
+      listenedHours: +(total((r) => r.listened) / 3600).toFixed(1), stories: total((r) => r.stories), audio: total((r) => r.audioBriefings + r.audioStories),
+      stocks: total((r) => r.stocks), bought: total((r) => r.bought), offers: total((r) => r.offers) },
   };
 }
 

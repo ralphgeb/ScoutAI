@@ -863,6 +863,8 @@ const PAGES = {
 <p>Like any web service, the Scout service (on Cloudflare) sees the IP address of each request. It is used only to limit how many requests one address can make in a day, kept for a day in a cache, and never stored with anything else.</p>
 <h2>What gets played</h2>
 <p>When you play a briefing or a story, the app tells the Scout service what was played (which briefing or story), so we know which recordings are worth making. Nothing about you or your device is sent with it.</p>
+<h2>How the app is used</h2>
+<p>To see how Scout is doing, the app counts, for each day, how long it was open and when, how long you listened, and how many stories, briefings, stocks and recordings you opened or played. These counts are sent with a random install number made by the app, so one day's counts can replace the last; it is not your name, your Apple account or a device identifier, and nothing about where you are is sent. Only totals across everyone are ever shown, and the daily counts are deleted after 120 days.</p>
 <h2>Purchases</h2>
 <p>Scout Plus is bought through Apple. Scout never sees your payment details; Apple only tells the app whether your subscription is active.</p>
 <h2>News</h2>
@@ -898,6 +900,6 @@ function page(name) {
 body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.55 -apple-system,system-ui,sans-serif}
 main{max-width:680px;margin:0 auto;padding:40px 20px 60px}h1{font-size:30px;margin:0 0 6px}h2{font-size:19px;margin:28px 0 6px}
 a{color:var(--accent)}.small{opacity:.6;font-size:14px}</style></head><body><main>
-<p class="small">Scout: News on the go</p><h1>${title}</h1>${body}<p class="small">Last updated 16 November 2026</p></main></body></html>`;
+<p class="small">Scout: News on the go</p><h1>${title}</h1>${body}<p class="small">Last updated 17 December 2026</p></main></body></html>`;
   return new Response(html, { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "max-age=3600" } });
 }

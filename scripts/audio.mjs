@@ -89,7 +89,7 @@ async function pickVoice(key, want) {
 }
 
 let spoken = 0;   // characters sent to Google this run, for the stats page
-/** This run's characters by voice ("Gemini 2.5 Flash · Iapetus"…) and their rough cost, for the stats page. */
+/** This run's characters by voice ("Gemini 3.8 Flash · Iapetus"…) and their rough cost, for the stats page. */
 export const audioUsage = { byVoice: {}, costUSD: 0 };
 const PER_MILLION_USD = { gemini: 15, chirp: 0, wavenet: 0, standard: 0, elevenlabs: 0 };   // Google's free millions cover Chirp/WaveNet/Standard here
 function countVoice(label, kind, chars) {
@@ -111,17 +111,14 @@ const ELEVEN_MODEL = 'eleven_flash_v2_5';   // Flash for every ElevenLabs record
 /** Per briefing, to compare: World on Flash v2.5 (half the credits), Tech on Multilingual v2. */
 const ELEVEN_MODELS = {};
 
-// Gemini TTS (Google's newer, directable voices) for Finance (Flash) and Fashion (Pro), through the
-// Gemini API with a Google AI Studio key (GEMINI_API_KEY). Told how to read, in the same Aoede voice
-// as Chirp, so the two can be compared. Gemini sends raw sound, which ffmpeg (on GitHub's runners)
+// Gemini TTS (Google's directable voices) for all four briefings, through the Gemini API with a
+// Google AI Studio key (GEMINI_API_KEY), told how to read. Gemini sends raw sound, which ffmpeg (on GitHub's runners)
 // turns into MP3. If Gemini fails, that briefing is recorded with Chirp 3: HD instead.
-const GEMINI = { Tech: 'gemini-2.5-flash-preview-tts', Finance: 'gemini-2.5-flash-preview-tts', World: 'gemini-2.5-flash-preview-tts', Fashion: 'gemini-2.5-flash-preview-tts' };   // Flash for all four
-// A one-off choice from the workflow's "voice" input (e.g. Pro for one day's recordings): all four.
-// Days (UK date) whose recordings are made with Pro from the start, at the editor's request.
-const PRO_DAYS = new Set(['2026-11-17']);
-const ukToday = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/London' }).format(new Date());
-const GEMINI_ONE_OFF = { pro: 'gemini-2.5-pro-preview-tts', flash: 'gemini-2.5-flash-preview-tts' }[(process.env.GEMINI_TTS || '').toLowerCase()]
-  || (PRO_DAYS.has(ukToday) ? 'gemini-2.5-pro-preview-tts' : undefined);
+// Gemini 3.8 Flash TTS from 17 December 2026 (Google shuts the 2.5 preview voices on 18 December).
+const GEMINI_MODEL = 'gemini-3.8-flash-tts';
+const GEMINI = { Tech: GEMINI_MODEL, Finance: GEMINI_MODEL, World: GEMINI_MODEL, Fashion: GEMINI_MODEL };   // Flash for all four
+// A one-off choice from the workflow's "voice" input: Flash (the default) or the cheaper Flash-Lite.
+const GEMINI_ONE_OFF = { flash: 'gemini-3.8-flash-tts', lite: 'gemini-3.8-flash-lite-tts' }[(process.env.GEMINI_TTS || '').toLowerCase()];
 if (GEMINI_ONE_OFF) for (const k of Object.keys(GEMINI)) GEMINI[k] = GEMINI_ONE_OFF;
 const GEMINI_VOICE = 'Iapetus';   // clear; tried from the evening of 12 November
 const GEMINI_PROMPT = 'Say in a warm, lively British newsreader voice:';
@@ -181,7 +178,7 @@ async function speakGemini(_googleKey, model, text, voiceName = GEMINI_VOICE) {
   }
   const mp3 = await toMp3(Buffer.concat(pcm));
   geminiChars[/pro/.test(model) ? 'pro' : 'flash'] += plain.length;
-  countVoice(`${/pro/.test(model) ? 'Gemini 2.5 Pro' : 'Gemini 2.5 Flash'} · ${voiceName}`, 'gemini', plain.length);
+  countVoice(`${/lite/.test(model) ? 'Gemini 3.8 Flash-Lite' : 'Gemini 3.8 Flash'} · ${voiceName}`, 'gemini', plain.length);
   return mp3;
 }
 
@@ -416,7 +413,7 @@ export async function makeGeminiSamples(briefing, log = console.log) {
       const mp3 = await speakGemini(null, GEMINI.Finance, text, voice);
       const id = `Gem${voice}`;
       if (await publishBinary(`audio-sample-${id}.mp3`, mp3, 'audio/mpeg')) {
-        out.samples.push({ tier: 'Gemini 2.5 Flash', voice: id, label: voice, name: voice, mood, path: `/audio/sample-${id}.mp3` });
+        out.samples.push({ tier: 'Gemini 3.8 Flash', voice: id, label: voice, name: voice, mood, path: `/audio/sample-${id}.mp3` });
         made++;
       }
     } catch (e) { log(`Gemini sample ${voice} skipped: ${e.message}`); }

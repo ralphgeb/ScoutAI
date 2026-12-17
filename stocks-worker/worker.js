@@ -274,8 +274,8 @@ async function storyAudio(id, env, request) {
     if (wav) {
       await env.REQUESTS.put(`file:audio-story-${id}.wav`, wav, { expirationTtl: STORY_DAYS * 86400 });
       await bump(env, `stat:${day}:stories_gemini_on_demand`, 1, 70 * 86400);
-      await bump(env, `stat:${day}:voice:Gemini 2.5 Flash · Iapetus`, text.length, 70 * 86400);
-      await bump(env, `stat:${month}:voice:Gemini 2.5 Flash · Iapetus`, text.length, 400 * 86400);
+      await bump(env, `stat:${day}:voice:Gemini 3.8 Flash · Iapetus`, text.length, 70 * 86400);
+      await bump(env, `stat:${month}:voice:Gemini 3.8 Flash · Iapetus`, text.length, 400 * 86400);
       await bump(env, `stat:${day}:chars_gemini_on_demand`, text.length, 70 * 86400);
       await bump(env, `stat:${month}:chars_gemini_on_demand`, text.length, 400 * 86400);
       await bump(env, `stat:${month}:stories_recorded_on_demand`, 1, 400 * 86400);
@@ -315,7 +315,7 @@ async function storyAudio(id, env, request) {
 /** A story read by Gemini Flash (Iapetus) as a WAV file: Gemini sends raw 24 kHz 16-bit sound,
  *  which only needs a 44-byte header (no converting, so it's quick for the service). */
 async function geminiStory(text, env) {
-  const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-tts:generateContent`, {
+  const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash-tts:generateContent`, {
     method: "POST", headers: { "Content-Type": "application/json", "x-goog-api-key": env.GEMINI_API_KEY },
     body: JSON.stringify({
       contents: [{ parts: [{ text: `Say in a warm, lively British newsreader voice: ${text}` }] }],
@@ -414,7 +414,7 @@ async function gatherStats(env) {
       voices: (() => {
         const o = Object.fromEntries(Object.entries(x).filter(([k]) => k.startsWith("voice:")).map(([k, v]) => [k.slice(6), v]));
         const add = (k, n) => { if (n) o[k] = (o[k] || 0) + n; };
-        add("Gemini 2.5 Flash · Iapetus", dg);
+        add("Gemini 3.8 Flash · Iapetus", dg);
         add(day >= "2026-11-12" ? "Chirp 3: HD · Iapetus" : "WaveNet · F", dc);
         return o;
       })(),

@@ -25,9 +25,9 @@ on:
         options: [full, desk, editor, photos, stocks, prices, subscribe, notify, audio, samples, gemini-samples, auto]
         default: full
       voice:
-        description: "Gemini voice model for this run's spoken briefings (default = Flash, as set in audio.mjs)"
+        description: "Gemini voice model for this run's spoken briefings (default = Gemini 3.8 Flash; lite = 3.8 Flash-Lite)"
         type: choice
-        options: [default, flash, pro]
+        options: [default, flash, lite]
         default: default
       watchlist:
         description: "Your stocks, sent by the app (leave empty)"

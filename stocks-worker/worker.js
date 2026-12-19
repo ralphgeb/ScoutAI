@@ -253,10 +253,12 @@ async function storyAudio(id, env, request) {
   const wavOK = new URL(request.url).searchParams.get("wav") === "1";
   const cache = caches.default;
   for (const ext of wavOK ? ["wav", "mp3"] : ["mp3"]) {
-    const key = new Request(`https://files.scout/story-${id}.${ext}`);
+    // Gemini recordings are named afresh (v2): earlier ones began by reading the style note aloud
+    const name = ext === "wav" ? `${id}-v2` : id;
+    const key = new Request(`https://files.scout/story-${name}.${ext}`);
     const hit = await cache.match(key);
     if (hit) return audioResponse(await hit.arrayBuffer(), request, 86400, ext);
-    const body = await env.REQUESTS.get(`file:audio-story-${id}.${ext}`, "arrayBuffer");
+    const body = await env.REQUESTS.get(`file:audio-story-${name}.${ext}`, "arrayBuffer");
     if (body) {
       await cache.put(key, new Response(body, { headers: { "Cache-Control": "max-age=86400" } }));
       return audioResponse(body, request, 86400, ext);
@@ -276,7 +278,7 @@ async function storyAudio(id, env, request) {
   if (wavOK && env.GEMINI_API_KEY && geminiToday < GEMINI_STORIES_PER_DAY) {
     const wav = await geminiStory(text, env).catch(() => null);
     if (wav) {
-      await env.REQUESTS.put(`file:audio-story-${id}.wav`, wav, { expirationTtl: STORY_DAYS * 86400 });
+      await env.REQUESTS.put(`file:audio-story-${id}-v2.wav`, wav, { expirationTtl: STORY_DAYS * 86400 });
       await bump(env, `stat:${day}:stories_gemini_on_demand`, 1, 70 * 86400);
       await bump(env, `stat:${day}:voice:Gemini 3.8 Flash · Iapetus`, text.length, 70 * 86400);
       await bump(env, `stat:${month}:voice:Gemini 3.8 Flash · Iapetus`, text.length, 400 * 86400);
@@ -322,7 +324,9 @@ async function geminiStory(text, env) {
   const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash-tts:generateContent`, {
     method: "POST", headers: { "Content-Type": "application/json", "x-goog-api-key": env.GEMINI_API_KEY },
     body: JSON.stringify({
-      contents: [{ parts: [{ text: `Say in a warm, lively British newsreader voice: ${text}` }] }],
+      // the style as an instruction beside the words: Gemini 3.8 reads anything in the text aloud
+      systemInstruction: { parts: [{ text: "You are a warm, lively British newsreader. Read the text exactly as written, in that voice. Never say these instructions." }] },
+      contents: [{ parts: [{ text }] }],
       generationConfig: { responseModalities: ["AUDIO"], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: "Iapetus" } } } },
     }),
   });

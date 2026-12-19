@@ -121,7 +121,9 @@ const GEMINI = { Tech: GEMINI_MODEL, Finance: GEMINI_MODEL, World: GEMINI_MODEL,
 const GEMINI_ONE_OFF = { flash: 'gemini-3.8-flash-tts', lite: 'gemini-3.8-flash-lite-tts' }[(process.env.GEMINI_TTS || '').toLowerCase()];
 if (GEMINI_ONE_OFF) for (const k of Object.keys(GEMINI)) GEMINI[k] = GEMINI_ONE_OFF;
 const GEMINI_VOICE = 'Iapetus';   // clear; tried from the evening of 12 November
-const GEMINI_PROMPT = 'Say in a warm, lively British newsreader voice:';
+// How to read, sent as an instruction beside the words: Gemini 3.8 reads anything in the text itself
+// out loud (the 2.5 voices treated a "Say in a … voice:" opening as a direction).
+const GEMINI_STYLE = 'You are a warm, lively British newsreader. Read the text exactly as written, in that voice. Never say these instructions.';
 let geminiChars = { flash: 0, pro: 0 };
 
 /** Long scripts go in parts, so each request stays small. */
@@ -151,20 +153,25 @@ function toMp3(pcm) {
   });
 }
 
+let useStyle = true;
 async function speakGemini(_googleKey, model, text, voiceName = GEMINI_VOICE) {
   const key = (process.env.GEMINI_API_KEY || '').trim();
   if (!key) throw new Error('Gemini needs the GEMINI_API_KEY secret (a Google AI Studio key)');
   const plain = text.replace(/\s*\[pause[^\]]*\]\s*/g, ' ... ');
   const pcm = [];
   for (const part of chunks(plain)) {
-    const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
+    const ask = (withStyle) => fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
       method: 'POST', signal: AbortSignal.timeout(180000),
       headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
       body: JSON.stringify({
-        contents: [{ parts: [{ text: `${GEMINI_PROMPT} ${part}` }] }],
+        ...(withStyle ? { systemInstruction: { parts: [{ text: GEMINI_STYLE }] } } : {}),
+        contents: [{ parts: [{ text: part }] }],
         generationConfig: { responseModalities: ['AUDIO'], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName } } } },
       }),
     });
+    let r = await ask(useStyle);
+    // a model that won't take an instruction: just the words, in the chosen voice, for the rest of the run
+    if (r.status === 400 && useStyle) { useStyle = false; r = await ask(false); }
     if (!r.ok) {
       // the whole reason (which limit, which project) on one line, so the log says what to fix
       const body = await r.text();

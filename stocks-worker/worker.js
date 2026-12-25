@@ -531,7 +531,7 @@ async function saveUsage(request, env) {
   const tabs = small(b.tabs, 8);
   const visits = (Array.isArray(b.visits) ? b.visits : []).slice(0, 60).map((v) => [String(v?.[0] || "").slice(0, 5), num(v?.[1], 86400)]);
   const rec = { seconds: num(b.seconds, 86400), sessions: num(b.sessions, 500), listened: num(b.listened, 86400), tabs, events, visits,
-    version: String(b.version || "").slice(0, 12), plus: !!b.plus, tf: !!b.tf };
+    version: String(b.version || "").slice(0, 12), plus: !!b.plus, tf: !!b.tf, sandbox: !!b.sandbox };
   // a compact copy in the key's metadata, so the totals need no extra reads
   const sum = (pre) => Object.entries(events).filter(([k]) => k.startsWith(pre)).reduce((a, [, v]) => a + v, 0);
   const hours = Array(24).fill(0);
@@ -539,7 +539,7 @@ async function saveUsage(request, env) {
   const meta = { s: rec.seconds, n: rec.sessions, l: rec.listened, st: events.story || 0, ab: events["audio:briefing"] || 0,
     as: events["audio:story"] || 0, k: events.stock || 0, b: sum("briefing:"), sv: events.save || 0, o: events.offer || 0, bo: events.bought || 0,
     ln: sum("link:"), ob: events.onboarded || 0, t: [tabs.today || 0, tabs.briefings || 0, tabs.stocks || 0, tabs.history || 0], h: hours,
-    p: rec.plus ? 1 : 0, tf: rec.tf ? 1 : 0, v: rec.version,
+    p: rec.plus ? 1 : 0, tf: rec.tf ? 1 : 0, sb: rec.sandbox ? 1 : 0, v: rec.version,
     sec: ["Tech", "Finance", "World", "Fashion", "For you"].map((x) => events["briefing:" + x] || 0) };
   await env.REQUESTS.put(`usage:${day}:${device}`, JSON.stringify(rec), { expirationTtl: 120 * 86400, metadata: meta });
   return json({ ok: true });
@@ -576,7 +576,7 @@ async function usageTotals(env, now) {
       if (!seen.has(device)) { seen.set(device, day); r.newPeople++; }
       r.people++; r.sessions += m.n || 0; r.seconds += m.s || 0; r.listened += m.l || 0; r.stories += m.st || 0; r.briefings += m.b || 0;
       r.audioBriefings += m.ab || 0; r.audioStories += m.as || 0; r.stocks += m.k || 0; r.saves += m.sv || 0; r.offers += m.o || 0;
-      r.bought += m.bo || 0; r.links += m.ln || 0; r.onboarded += m.ob || 0; r.plus += m.p || 0; r.testflight += m.tf || 0;
+      r.bought += m.bo || 0; r.links += m.ln || 0; r.onboarded += m.ob || 0; r.plus += m.p && !m.sb && !m.tf ? 1 : 0; r.testflight += m.tf || 0;
       ["today", "briefings", "stocks", "history"].forEach((t, i) => { r.tabs[t] += (m.t || [])[i] || 0; });
       ["Tech", "Finance", "World", "Fashion", "For you"].forEach((t, i) => { r.sections[t] += (m.sec || [])[i] || 0; });
       if (day === days[0]) (m.h || []).forEach((n, i) => { hours[i] += n; });
@@ -618,14 +618,14 @@ async function usagePhones(env, now) {
       const m = k.metadata || {}, id = k.name.split(":")[2];
       let p = phones.get(id);
       if (!p) phones.set(id, p = { id, first: day, last: day, days: 0, seconds: 0, sessions: 0, listened: 0, stories: 0, briefings: 0,
-        audioBriefings: 0, audioStories: 0, stocks: 0, saves: 0, links: 0, offers: 0, bought: 0, plus: false, testflight: false, version: "",
+        audioBriefings: 0, audioStories: 0, stocks: 0, saves: 0, links: 0, offers: 0, bought: 0, plus: false, testflight: false, sandbox: false, version: "",
         sections: { Tech: 0, Finance: 0, World: 0, Fashion: 0, "For you": 0 }, perDay: [] });
       p.last = day; p.days++;
       p.seconds += m.s || 0; p.sessions += m.n || 0; p.listened += m.l || 0; p.stories += m.st || 0; p.briefings += m.b || 0;
       p.audioBriefings += m.ab || 0; p.audioStories += m.as || 0; p.stocks += m.k || 0; p.saves += m.sv || 0; p.links += m.ln || 0;
       p.offers += m.o || 0; p.bought += m.bo || 0;
       if (m.p) p.plus = true;
-      p.testflight = !!m.tf; if (m.v) p.version = m.v;
+      p.testflight = !!m.tf; p.sandbox = !!m.sb || !!m.tf; if (m.v) p.version = m.v;
       ["Tech", "Finance", "World", "Fashion", "For you"].forEach((t, i) => { p.sections[t] += (m.sec || [])[i] || 0; });
       p.perDay.push({ day, seconds: m.s || 0, listened: m.l || 0, stories: m.st || 0 });
     }

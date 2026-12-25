@@ -1078,7 +1078,8 @@ export function sectionCovers(briefing, stories) {
     // story under a Trump and Iran headline, so the cover showed and opened the wrong story)
     if (lead && tw.size && ![...words(lead.headline)].some((w) => tw.has(w))) {
       // a story from this section that matches the briefing's headline best
-      const own = stories.filter((s) => normSection(s.section) === sec);
+      const dayAgo = new Date(Date.now() - LEAD_HOURS * 3600e3).toISOString();
+      const own = stories.filter((s) => normSection(s.section) === sec && newsAt(s) >= dayAgo);
       const pointIds = new Set((b.points || []).map((p) => p.story_id));
       const best = own.map((s) => ({ s, n: [...words(s.headline)].filter((w) => tw.has(w)).length + (pointIds.has(s.id) ? 0.5 : 0) }))
         .sort((x, y) => y.n - x.n || (y.s.importance || 0) - (x.s.importance || 0))[0];
@@ -1517,10 +1518,15 @@ async function catchUp(stories, items, apiKey) {
   }
 }
 
+/** When a story last had news: its newest report (not when we last touched it, which also moves
+ *  when a picture or a paywalled page is refreshed). Briefings only lead with news from the last 24 hours. */
+export const newsAt = (s) => (s.sources || []).reduce((m, x) => ((x.published || '') > m ? x.published : m), s.first_published || s.first_seen || '');
+const LEAD_HOURS = 24;
+
 export async function editorInChief(stories, briefing, apiKey, now = new Date(), opts = {}) {
   const since = new Date(now.getTime() - 30 * 3600e3).toISOString();
   const pub = (s) => s.first_published || s.first_seen || '';
-  const recent = stories.filter((s) => FRONT_SECTIONS.has(normSection(s.section)) && (pub(s) >= since || (s.last_updated || '') >= since));
+  const recent = stories.filter((s) => FRONT_SECTIONS.has(normSection(s.section)) && newsAt(s) >= since);
   if (recent.length < 5) return null;
   let pulse = [];
   try { pulse = await newsPulse(); } catch (e) { log(`Google News front pages failed: ${e.message}`); }
@@ -1544,7 +1550,7 @@ export async function editorInChief(stories, briefing, apiKey, now = new Date(),
   }
   const pool = [...pick.values()];
   const ids = new Set(pool.map((s) => s.id));
-  const list = pool.map((s) => `${s.id} | ${normSection(s.section)} | ${s.region || 'Global'} | importance ${s.importance ?? '?'} | impact ${s.overall_impact || 'none'} | ${s.sources?.length || 1} outlets (${fresh(s).length} in 24h, ${tier1(s.sources || [])} top-tier) | Google News front pages: ${onFront.get(s.id) || 0} | first seen ${pub(s).slice(0, 16)} | updated ${(s.last_updated || '').slice(0, 16)} | ${s.headline || s.claim}\n   ${trim(s.summary, 300)}`).join('\n');
+  const list = pool.map((s) => `${s.id} | ${normSection(s.section)} | ${s.region || 'Global'} | importance ${s.importance ?? '?'} | impact ${s.overall_impact || 'none'} | ${s.sources?.length || 1} outlets (${fresh(s).length} in 24h, ${tier1(s.sources || [])} top-tier) | Google News front pages: ${onFront.get(s.id) || 0} | first reported ${pub(s).slice(0, 16)} | latest report ${newsAt(s).slice(0, 16)} | ${s.headline || s.claim}\n   ${trim(s.summary, 300)}`).join('\n');
   const pulseText = pulse.length ? pulse.map((p, i) => `[${i}] (${p.where}) ${p.title} (${p.source})`).join('\n') : '(unavailable this run)';
   const x = await callClaude({
     model: BRIEFING_MODEL, max_tokens: 3000,
@@ -1563,7 +1569,11 @@ export async function editorInChief(stories, briefing, apiKey, now = new Date(),
     const s = ids.has(f.story_id) && byId.get(f.story_id);
     if (s && FRONT_SECTIONS.has(f.section) && s.section !== f.section) { s.section = f.section; moved++; }
   }
-  const front = [...new Set((x.front_page || []).filter((id) => ids.has(id)))].slice(0, 8);
+  let front = [...new Set((x.front_page || []).filter((id) => ids.has(id)))].slice(0, 8);
+  // the lead must be news from the last 24 hours: a staler pick moves down
+  const dayAgo = new Date(now.getTime() - LEAD_HOURS * 3600e3).toISOString();
+  const firstFresh = front.findIndex((id) => newsAt(byId.get(id)) >= dayAgo);
+  if (firstFresh > 0) front = [front[firstFresh], ...front.filter((_, i) => i !== firstFresh)];
   // the front page goes to the top of the order, in the editor-in-chief's order
   front.forEach((id, i) => { const s = byId.get(id); if (s) s.importance = Math.max(s.importance || 0, i === 0 ? 10 : i < 3 ? 9 : 8); });
   const missing = (x.missing || []).filter((m) => pulse[m.headline]).slice(0, 6);
@@ -1584,14 +1594,15 @@ export async function makeBriefing(stories, apiKey, now = new Date(), front = []
   const score = (s) => (s.importance || 0) * 3 + Math.min(s.sources?.length || 1, 20) + (IMPACT_RANK[s.overall_impact] || 0) * 2 + (s.status === 'confirmed' ? 2 : 0);
   // the front page: tech, business and markets, and the world (the editor-in-chief's picks first)
   const byId = new Map(stories.map((s) => [s.id, s]));
-  const chosen = front.map((id) => byId.get(id)).filter(Boolean);
+  const dayAgo = new Date(now.getTime() - LEAD_HOURS * 3600e3).toISOString();
+  const chosen = front.map((id) => byId.get(id)).filter((s) => s && newsAt(s) >= dayAgo);
   const pool = [...chosen, ...stories.filter((s) => FRONT_SECTIONS.has(normSection(s.section)) && !front.includes(s.id))
-    .filter((s) => pub(s) >= since || (s.last_updated || '') >= since)
+    .filter((s) => newsAt(s) >= since)
     .sort((a, b) => score(b) - score(a))]
     .slice(0, 90);
   if (pool.length < 3) { log('Not enough recent stories for a briefing yet.'); return null; }
 
-  const list = pool.map((s) => `${front.includes(s.id) ? 'FRONT ' + (front.indexOf(s.id) + 1) + ' | ' : ''}${s.id} | ${s.status}${s.likelihood != null && s.status === 'rumour' ? ' ' + s.likelihood + '%' : ''} | ${s.sources.length} outlet(s) | impact ${s.overall_impact} | ${s.section} | ${s.headline || s.claim}\n   ${s.summary}${(s.stocks || []).length ? '\n   Stocks: ' + s.stocks.map((k) => `${k.ticker} ${k.direction}`).join(', ') : ''}`).join('\n');
+  const list = pool.map((s) => `${front.includes(s.id) ? 'FRONT ' + (front.indexOf(s.id) + 1) + ' | ' : ''}${s.id} | ${s.status}${s.likelihood != null && s.status === 'rumour' ? ' ' + s.likelihood + '%' : ''} | ${s.sources.length} outlet(s) | impact ${s.overall_impact} | ${s.section} | latest report ${newsAt(s).slice(0, 16)} | ${s.headline || s.claim}\n   ${s.summary}${(s.stocks || []).length ? '\n   Stocks: ' + s.stocks.map((k) => `${k.ticker} ${k.direction}`).join(', ') : ''}`).join('\n');
 
   const input = await callClaude({
     model: BRIEFING_MODEL,
@@ -2063,11 +2074,11 @@ const SECTION_FOCUS = {
 };
 
 export async function makeSectionBriefs(stories, apiKey, now = new Date(), before = {}) {
-  const since = new Date(now.getTime() - 26 * 3600e3).toISOString();
+  const since = new Date(now.getTime() - LEAD_HOURS * 3600e3).toISOString();
   const score = (s) => (s.sources?.length || 1) * 2 + (IMPACT_RANK[s.overall_impact] || 0) * 2 + (s.image ? 1 : 0);
   const out = {};
   await runParallel(Object.keys(SECTION_FOCUS), PARALLEL, async (sec) => {
-    const recent = stories.filter((s) => normSection(s.section) === sec && ((s.first_published || s.first_seen || '') >= since || (s.last_updated || '') >= since))
+    const recent = stories.filter((s) => normSection(s.section) === sec && newsAt(s) >= since)
       .sort((a, b) => score(b) - score(a));
     const global = sec === 'World' || sec === 'Finance';
     // World and Finance cover every region: the biggest stories from each, then the rest
@@ -2079,7 +2090,7 @@ export async function makeSectionBriefs(stories, apiKey, now = new Date(), befor
         model: BRIEFING_MODEL, max_tokens: 3500,
         system: `You are the ${sec} editor of a news app read in the UK, the US, Europe and Asia. Using only the stories given, say what the main topic in ${SECTION_FOCUS[sec]} is right now and summarise what is happening. ${global ? 'Cover every region, in this order of weight: the US, the UK, Europe, Asia. Give each region with real news its own highlight, labelled with the region, and spread the points across regions. ' : ''}Lead with the biggest NEW story of the last 24 hours in this section; a story that mainly belongs to another section (a company's boardroom drama in World, say) leads only if it truly is this section's biggest news. ${before[sec] ? `Your last briefing led with "${before[sec]}": lead with it again only if something big happened in it since; otherwise lead with something else and mention it briefly. ` : ''}Neutral, British English, your own words. Call record_section_brief once.`,
         tools: [SECTION_TOOL], tool_choice: { type: 'tool', name: 'record_section_brief' },
-        messages: [{ role: 'user', content: pool.map((s) => `${s.id} | ${s.region || 'Global'} | ${s.sources.length} outlet(s) | ${s.status} | ${s.headline || s.claim}\n   ${s.summary}${(s.stocks || []).length ? '\n   Stocks: ' + s.stocks.map((k) => `${k.ticker} ${k.direction}`).join(', ') : ''}`).join('\n') }]
+        messages: [{ role: 'user', content: `It is ${now.toISOString().slice(0, 16)} UTC. Stories with news in the last 24 hours (id | where | outlets | status | latest report | headline):\n` + pool.map((s) => `${s.id} | ${s.region || 'Global'} | ${s.sources.length} outlet(s) | ${s.status} | ${newsAt(s).slice(0, 16)} | ${s.headline || s.claim}\n   ${s.summary}${(s.stocks || []).length ? '\n   Stocks: ' + s.stocks.map((k) => `${k.ticker} ${k.direction}`).join(', ') : ''}`).join('\n') }]
       }, apiKey);
       out[sec] = {
         generated: now.toISOString(),

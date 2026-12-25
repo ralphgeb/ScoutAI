@@ -110,6 +110,17 @@ export default {
       return saveUsage(request, env);
     }
 
+    // the owner's page: each phone (install number) and what it did, behind the ADMIN_KEY password
+    if ((url.pathname === "/usage/phones" || url.pathname === "/usage/phone") && request.method === "GET") {
+      const key = String(env.ADMIN_KEY || "");
+      if (!key) return json({ error: "no password set up (add the SCOUT_ADMIN_KEY secret and deploy)" }, 503);
+      if (request.headers.get("x-scout-admin") !== key) return json({ error: "wrong password" }, 401);
+      const r = url.pathname === "/usage/phones" ? json(await usagePhones(env, new Date()))
+        : json(await usagePhone(env, String(url.searchParams.get("id") || ""), new Date()));
+      r.headers.set("Cache-Control", "no-store");
+      return r;
+    }
+
     if (url.pathname === "/stats" && request.method === "GET") {
       return statsPage(env);
     }
@@ -504,7 +515,7 @@ async function gatherStats(env) {
 }
 
 // ---- Anonymous app use (as in Jeroboam): one record per install number and day, replaced as the
-// day goes on, kept 120 days. Only totals ever leave the service (no install numbers, no location).
+// day goes on, kept 120 days. /stats.json shows totals only; /usage/phones and /usage/phone (owner password) show each install.
 //   POST /usage {day, seconds, sessions, listened, tabs, events, visits, version, plus, tf}
 //   header x-scout-device: the app's random install number
 async function saveUsage(request, env) {
@@ -584,6 +595,54 @@ async function usageTotals(env, now) {
   };
 }
 
+// ---- Each phone, for the owner's page (password only; the public /stats.json keeps totals only).
+
+async function usageKeys(env, day) {
+  let cursor, keys = [];
+  do {
+    const page = await env.REQUESTS.list({ prefix: `usage:${day}:`, cursor });
+    keys = keys.concat(page.keys);
+    cursor = page.list_complete ? null : page.cursor;
+  } while (cursor && keys.length < 5000);
+  return keys;
+}
+
+/** One row per install number over the last 30 days, from the keys' metadata (no extra reads). */
+async function usagePhones(env, now) {
+  const cached = await env.REQUESTS.get("cache:phones", "json");
+  if (cached) return cached;
+  const days = [...Array(30)].map((_, k) => new Date(now.getTime() - k * 86400e3).toISOString().slice(0, 10)).reverse();
+  const phones = new Map();
+  for (const day of days) {
+    for (const k of await usageKeys(env, day)) {
+      const m = k.metadata || {}, id = k.name.split(":")[2];
+      let p = phones.get(id);
+      if (!p) phones.set(id, p = { id, first: day, last: day, days: 0, seconds: 0, sessions: 0, listened: 0, stories: 0, briefings: 0,
+        audioBriefings: 0, audioStories: 0, stocks: 0, saves: 0, links: 0, offers: 0, bought: 0, plus: false, testflight: false, version: "",
+        sections: { Tech: 0, Finance: 0, World: 0, Fashion: 0, "For you": 0 }, perDay: [] });
+      p.last = day; p.days++;
+      p.seconds += m.s || 0; p.sessions += m.n || 0; p.listened += m.l || 0; p.stories += m.st || 0; p.briefings += m.b || 0;
+      p.audioBriefings += m.ab || 0; p.audioStories += m.as || 0; p.stocks += m.k || 0; p.saves += m.sv || 0; p.links += m.ln || 0;
+      p.offers += m.o || 0; p.bought += m.bo || 0;
+      if (m.p) p.plus = true;
+      p.testflight = !!m.tf; if (m.v) p.version = m.v;
+      ["Tech", "Finance", "World", "Fashion", "For you"].forEach((t, i) => { p.sections[t] += (m.sec || [])[i] || 0; });
+      p.perDay.push({ day, seconds: m.s || 0, listened: m.l || 0, stories: m.st || 0 });
+    }
+  }
+  const out = { since: days[0], phones: [...phones.values()].sort((a, b) => b.last.localeCompare(a.last) || b.seconds - a.seconds) };
+  await env.REQUESTS.put("cache:phones", JSON.stringify(out), { expirationTtl: 300 });
+  return out;
+}
+
+/** Everything one phone did, day by day, over the last 30 days: the full records (tabs, events, each opening). */
+async function usagePhone(env, id, now) {
+  if (!/^[0-9A-Fa-f-]{20,64}$/.test(id)) return { error: "id" };
+  const days = [...Array(30)].map((_, k) => new Date(now.getTime() - k * 86400e3).toISOString().slice(0, 10));
+  const recs = await Promise.all(days.map((day) => env.REQUESTS.get(`usage:${day}:${id}`, "json").then((r) => r && { day, ...r })));
+  return { id, days: recs.filter(Boolean) };
+}
+
 // Scout's own look: navy ink, the icon's red, light and dark as in the app.
 const SCOUT_MARK = `<svg viewBox="0 0 1024 1024" width="34" height="34" aria-hidden="true"><rect width="1024" height="1024" rx="230" fill="#131B2C"/><g stroke="#fff" stroke-width="30" stroke-linecap="round"><line x1="530" y1="500" x2="330" y2="286"/><line x1="530" y1="500" x2="706" y2="332"/><line x1="530" y1="500" x2="298" y2="510"/><line x1="530" y1="500" x2="426" y2="762"/><line x1="530" y1="500" x2="706" y2="670"/></g><circle cx="330" cy="286" r="70" fill="#fff"/><circle cx="706" cy="332" r="76" fill="#E25555"/><circle cx="298" cy="510" r="44" fill="#9AA3B2"/><circle cx="426" cy="762" r="58" fill="#fff"/><circle cx="706" cy="670" r="54" fill="#fff"/><circle cx="530" cy="500" r="92" fill="#fff"/></svg>`;
 
@@ -625,7 +684,7 @@ ol{margin:0;padding-left:22px}li{padding:6px 0;border-bottom:1px solid var(--fai
 .tbl{overflow-x:auto}table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums;font-size:14px}th,td{padding:8px 6px;text-align:right;border-bottom:1px solid var(--faint)}th:first-child,td:first-child{text-align:left}th{color:var(--dim);font-size:11.5px}tr:last-child td{border:0}`;
 
 function cors() {
-  return { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Methods": "GET, POST, OPTIONS", "Access-Control-Allow-Headers": "Content-Type" };
+  return { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Methods": "GET, POST, OPTIONS", "Access-Control-Allow-Headers": "Content-Type, x-scout-admin" };
 }
 
 function json(data, status = 200) {
@@ -868,7 +927,7 @@ const PAGES = {
 <h2>What gets played</h2>
 <p>When you play a briefing or a story, the app tells the Scout service what was played (which briefing or story), so we know which recordings are worth making. Nothing about you or your device is sent with it.</p>
 <h2>How the app is used</h2>
-<p>To see how Scout is doing, the app counts, for each day, how long it was open and when, how long you listened, and how many stories, briefings, stocks and recordings you opened or played. These counts are sent with a random install number made by the app, so one day's counts can replace the last; it is not your name, your Apple account or a device identifier, and nothing about where you are is sent. Only totals across everyone are ever shown, and the daily counts are deleted after 120 days.</p>
+<p>To see how Scout is doing, the app counts, for each day, how long it was open and when, how long you listened, and how many stories, briefings, stocks and recordings you opened or played. These counts are sent with a random install number made by the app, so one day's counts can replace the last; it is not your name, your Apple account or a device identifier, and nothing about where you are is sent. The public figures show totals across everyone only; Scout's owner can also look at one install number's daily counts, on a password-protected page, to see how the app is used. The daily counts are deleted after 120 days.</p>
 <h2>Purchases</h2>
 <p>Scout Plus is bought through Apple. Scout never sees your payment details; Apple only tells the app whether your subscription is active.</p>
 <h2>News</h2>
@@ -904,6 +963,6 @@ function page(name) {
 body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.55 -apple-system,system-ui,sans-serif}
 main{max-width:680px;margin:0 auto;padding:40px 20px 60px}h1{font-size:30px;margin:0 0 6px}h2{font-size:19px;margin:28px 0 6px}
 a{color:var(--accent)}.small{opacity:.6;font-size:14px}</style></head><body><main>
-<p class="small">Scout: News on the go</p><h1>${title}</h1>${body}<p class="small">Last updated 17 December 2026</p></main></body></html>`;
+<p class="small">Scout: News on the go</p><h1>${title}</h1>${body}<p class="small">Last updated 25 December 2026</p></main></body></html>`;
   return new Response(html, { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "max-age=3600" } });
 }

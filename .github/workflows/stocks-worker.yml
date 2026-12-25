@@ -10,6 +10,7 @@ name: Scout stocks list service
 # stocks their AI summary within minutes.
 # Optional: WEATHERKIT_KEY_ID, WEATHERKIT_PRIVATE_KEY and APPLE_TEAM_ID, for the shared weather
 # (one Apple Weather call per area every 30 minutes, shared by everyone nearby).
+# Optional: SCOUT_ADMIN_KEY, a password you choose, for the dashboard's Phones tab (halopro.xyz/scout).
 # Optional: PRIM_API_KEY (free, from prim.iledefrance-mobilites.fr), for Paris metro status.
 # New York's needs no key.
 on:
@@ -35,6 +36,7 @@ jobs:
       PRIM_API_KEY: ${{ secrets.PRIM_API_KEY }}
       GOOGLE_TTS_KEY: ${{ secrets.GOOGLE_TTS_KEY }}
       GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      SCOUT_ADMIN_KEY: ${{ secrets.SCOUT_ADMIN_KEY }}
 
     steps:
       - name: Checkout
@@ -113,6 +115,14 @@ jobs:
           url=$(grep -oE "https://[a-zA-Z0-9.-]+\.workers\.dev" deploy.log | head -1)
           echo "::notice::Scout stocks list: $url (the app expects https://scout-stocks.ralph-gebara.workers.dev)"
           curl -s "$url/list" | head -c 300; echo
+
+          # The password for the dashboard's Phones tab (each install's activity), if it's been added.
+          if [ -n "$SCOUT_ADMIN_KEY" ]; then
+            printf %s "$SCOUT_ADMIN_KEY" | tr -d '\r\n' | putsecret ADMIN_KEY
+            echo "::notice::The dashboard's Phones tab is on (password: the SCOUT_ADMIN_KEY secret)."
+          else
+            echo "::warning::No SCOUT_ADMIN_KEY secret: the dashboard's Phones tab stays locked. Add it (any password you like) and run this workflow again."
+          fi
 
           # The key for quick summaries, if it's been added.
           if [ -n "$SCOUT_DISPATCH_TOKEN" ]; then

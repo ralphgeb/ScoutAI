@@ -1158,6 +1158,76 @@ export function deskCandidates(pool) {
   return [...groups.values()].filter((g) => g.length > 1).flatMap((g) => chunk(g.sort((a, b) => (a.headline || '').localeCompare(b.headline || '')), 40));
 }
 
+const REFRESH_TOOL = {
+  name: 'record_updates',
+  description: 'Record the updated stories.',
+  input_schema: {
+    type: 'object',
+    properties: {
+      stories: {
+        type: 'array',
+        items: {
+          type: 'object',
+          properties: {
+            id: { type: 'string' },
+            headline: { type: 'string', description: 'The headline as it stands now, latest development first, max 110 chars. Keep the old one only if nothing important changed.' },
+            claim: { type: 'string', description: 'One neutral sentence with the latest core news, max 140 chars.' },
+            summary: { type: 'string', description: '5-7 sentences (110-170 words) like a journalist: the latest and most important fact first, then how it unfolded, details and numbers, why it matters. Overtaken facts are earlier steps, never contradictions. Never mention "reports".' },
+            key_points: { type: 'array', items: { type: 'string' }, description: '4-6 full-sentence key facts, latest first. Never invent facts.' },
+          },
+          required: ['id', 'headline', 'claim', 'summary', 'key_points'],
+        },
+      },
+    },
+    required: ['stories'],
+  },
+};
+
+/** Developing stories: when an important story has gained newer reports since it was last written
+ *  (a bill "weighed" on Monday is "to be signed" by Thursday), its headline and summary are
+ *  rewritten from the newest reports, so the briefings and the app don't show the stale angle. */
+export async function refreshDeveloping(stories, apiKey, now = Date.now()) {
+  const t = (x) => Date.parse(x || '') || 0;
+  const due = stories.filter((s) => {
+    if ((s.importance || 0) < 6 || (s.sources || []).length < 3) return false;
+    const mark = t(s.rewritten_at) || t(s.first_published) || t(s.first_seen);
+    const newer = s.sources.filter((x) => t(x.published) > mark + 3600e3);
+    return newer.length >= 2 && Math.max(...newer.map((x) => t(x.published))) > mark + 8 * 3600e3
+      && now - Math.max(...newer.map((x) => t(x.published))) < 36 * 3600e3;
+  }).sort((a, b) => (b.importance || 0) - (a.importance || 0)).slice(0, 8);
+  if (!due.length) return 0;
+  let n = 0;
+  await runParallel(chunk(due, 4), PARALLEL, async (batch) => {
+    const text = batch.map((s) => {
+      const latest = [...s.sources].sort((a, b) => t(b.published) - t(a.published)).slice(0, 12)
+        .map((x) => `  - ${x.published || ''} | ${x.name || ''}: ${x.title || ''}`).join('\n');
+      return `Story ${s.id}\nCurrent headline: ${s.headline}\nCurrent summary: ${s.summary || s.claim || ''}\nKey points: ${(s.key_points || []).map((k) => (typeof k === 'string' ? k : k?.text || '')).join(' ')}\nNewest reports (newest first):\n${latest}`;
+    }).join('\n\n');
+    try {
+      const input = await callClaude({
+        model: MODEL, max_tokens: 6000,
+        system: 'You are a news editor. Each story below has newer reports than its current write-up. Update each so it leads with where the story stands now, using only facts in the current write-up and the newest report headlines. Call record_updates once.',
+        tools: [REFRESH_TOOL], tool_choice: { type: 'tool', name: 'record_updates' },
+        messages: [{ role: 'user', content: text }],
+      }, apiKey);
+      for (const r of input.stories || []) {
+        const s = batch.find((x) => x.id === r?.id);
+        if (!s || !r.summary || !r.headline) continue;
+        if (r.headline.trim() !== s.headline) n++;
+        s.headline = trim(r.headline, 140);
+        s.summary = trim(r.summary, 1400);
+        if (r.claim) s.claim = trim(r.claim, 200);
+        const kp = (r.key_points || []).map((p) => trim(p, 300)).filter(Boolean).slice(0, 6);
+        if (kp.length) s.key_points = kp;
+      }
+    } catch (e) { if (e.fatal) throw e; log(`Developing stories: ${e.message}`); }
+    const at = new Date(now).toISOString();
+    for (const s of batch) s.rewritten_at = at;   // tried: not again until newer reports come in
+  });
+  log(`Developing stories: ${due.length} rewritten from newer reports, ${n} with a new headline.`);
+  return n;
+}
+
 export async function editorsDesk(stories, apiKey) {
   // two passes: the second sees the combined stories and catches what the first missed
   for (let pass = 1; pass <= 3; pass++) {
@@ -1269,6 +1339,7 @@ async function deskPass(stories, apiKey, pass) {
     res.others.forEach((o) => removed.add(o.id));
     const s = res.lead;
     s.headline = g.headline || s.headline;
+    s.rewritten_at = new Date().toISOString();
     s.importance = Math.max(1, Math.min(10, Math.round(Number(g.importance) || s.importance || 5)));
     s.summary = trim(r.summary, 1400);
     if (r.claim) s.claim = trim(r.claim, 200);
@@ -2294,6 +2365,10 @@ export async function main() {
   try { await editorsDesk(news.stories, apiKey); } catch (e) {
     if (e.fatal) { console.error('\n❌ ' + e.message + '\n'); process.exit(1); }
     log(`Editor's desk failed: ${e.message}`);
+  }
+  try { await refreshDeveloping(news.stories, apiKey); } catch (e) {
+    if (e.fatal) { console.error('\n❌ ' + e.message + '\n'); process.exit(1); }
+    log(`Developing stories failed: ${e.message}`);
   }
   try { await upgradeOld(news.stories, apiKey); } catch (e) {
     if (e.fatal) { console.error('\n❌ ' + e.message + '\n'); process.exit(1); }

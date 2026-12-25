@@ -2172,6 +2172,7 @@ export async function main() {
   }
   if (MODE === 'photos') {   // the photo desk on the current briefings: sharp, fresh main pictures (no new news)
     const news = await readJSON(NEWS_FILE, { stories: [] });
+    sectionCovers(briefing, news.stories);   // each cover's lead matches its headline first
     await runPhotoDesk(briefing, news.stories, apiKey);
     briefing.updated = news.updated = new Date().toISOString();
     await writeJSON(NEWS_FILE, news);

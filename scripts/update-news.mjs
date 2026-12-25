@@ -1060,7 +1060,9 @@ export function sectionCovers(briefing, stories) {
   const byId = new Map(stories.map((s) => [s.id, s]));
   const used = new Set();
   const good = (u) => u && !BAD_IMAGE.test(u) && !used.has(u);
-  const words = (t) => new Set(String(t || '').toLowerCase().match(/[a-z0-9]{4,}/g) || []);
+  // words that tie a headline to a story (common ones like "says" don't count)
+  const COMMON = new Set(['says', 'said', 'after', 'over', 'with', 'from', 'than', 'that', 'this', 'into', 'amid', 'will', 'more', 'what', 'when', 'have', 'year', 'first', 'news', 'back', 'about']);
+  const words = (t) => new Set((String(t || '').toLowerCase().match(/[a-z0-9]{4,}/g) || []).filter((w) => !COMMON.has(w)));
   const top = briefing.editions?.[0];
   if (top) {
     const lead = byId.get(top.top_stories?.[0]?.story_id);
@@ -1071,10 +1073,11 @@ export function sectionCovers(briefing, stories) {
     const b = briefing.sections?.[sec];
     if (!b) continue;
     let lead = byId.get(b.lead_story_id);
-    const tw0 = words(b.title);
-    if (lead && normSection(lead.section) !== sec && ![...words(lead.headline)].some((w) => tw0.has(w))) {
+    const tw = words(b.title);
+    // the lead must be the story the headline is about (the writer once named the Clint Eastwood
+    // story under a Trump and Iran headline, so the cover showed and opened the wrong story)
+    if (lead && tw.size && ![...words(lead.headline)].some((w) => tw.has(w))) {
       // a story from this section that matches the briefing's headline best
-      const tw = words(b.title);
       const own = stories.filter((s) => normSection(s.section) === sec);
       const pointIds = new Set((b.points || []).map((p) => p.story_id));
       const best = own.map((s) => ({ s, n: [...words(s.headline)].filter((w) => tw.has(w)).length + (pointIds.has(s.id) ? 0.5 : 0) }))

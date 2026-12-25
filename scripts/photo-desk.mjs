@@ -221,7 +221,8 @@ export async function photoDesk(briefing, stories, { readPage, more, log = () =>
     const b = briefing.sections?.[sec];
     if (!b) continue;
     const pool = [byId.get(b.lead_story_id), ...(b.points || []).map((x) => byId.get(x.story_id))].filter(Boolean);
-    slots.push({ name: sec, brief: `${sec}:${b.generated || ''}`, stories: [...new Set(pool)].slice(0, 5), set: (p) => { b.image = p.url; if (p.credit) b.image_credit = p.credit; else delete b.image_credit; } });
+    // only the lead story's own pictures: the cover sits under the lead's headline
+    slots.push({ name: sec, brief: `${sec}:${b.generated || ''}`, stories: pool.slice(0, 1), set: (p) => { b.image = p.url; if (p.credit) b.image_credit = p.credit; else delete b.image_credit; } });
   }
 
   for (const slot of slots) {
@@ -230,7 +231,7 @@ export async function photoDesk(briefing, stories, { readPage, more, log = () =>
     const avoid = new Set([...past.map((m) => m.key), ...taken]);
     // within the same briefing a slot keeps its picture (a later run of the same briefing doesn't
     // reshuffle), unless it was blurry or is now taken by another slot
-    if (same && !taken.has(same.key) && same.w >= SHARP) {
+    if (same && same.story === slot.stories[0]?.id && !taken.has(same.key) && same.w >= SHARP) {
       taken.add(same.key);
       report.push(`${slot.name}: kept (${same.w}px)`);
       continue;

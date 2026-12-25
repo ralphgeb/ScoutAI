@@ -126,7 +126,7 @@ export default {
     }
 
     if (url.pathname === "/stats.json" && request.method === "GET") {
-      const r = json(await gatherStats(env));
+      const r = json(await cachedStats(env));
       r.headers.set("Cache-Control", "no-store");
       return r;
     }
@@ -385,6 +385,20 @@ const PRICES = {
   usdPerGBP: 1.27,
 };
 
+/** The numbers feed, worked out at most every 15 minutes: each working-out lists storage a few times,
+ * and the free plan allows 1,000 lists a day. Kept in memory for a minute as well. */
+let statsMemo = null;
+async function cachedStats(env) {
+  if (statsMemo && Date.now() - statsMemo.at < 60e3) return statsMemo.data;
+  let data = await env.REQUESTS.get("cache:stats", "json");
+  if (!data) {
+    data = await gatherStats(env);
+    await env.REQUESTS.put("cache:stats", JSON.stringify(data), { expirationTtl: 900 });
+  }
+  statsMemo = { at: Date.now(), data };
+  return data;
+}
+
 /** The numbers, for /stats here and halopro.xyz/scout (which reads /stats.json). */
 async function gatherStats(env) {
   const now = new Date();
@@ -561,12 +575,7 @@ async function usageTotals(env, now) {
   const rows = [];
   const hours = Array(24).fill(0);
   for (const day of [...days].reverse()) {
-    let cursor, keys = [];
-    do {
-      const page = await env.REQUESTS.list({ prefix: `usage:${day}:`, cursor });
-      keys = keys.concat(page.keys);
-      cursor = page.list_complete ? null : page.cursor;
-    } while (cursor && keys.length < 5000);
+    const keys = await usageKeys(env, day);
     const r = { day, people: 0, newPeople: 0, sessions: 0, seconds: 0, listened: 0, stories: 0, briefings: 0, audioBriefings: 0, audioStories: 0,
       stocks: 0, saves: 0, offers: 0, bought: 0, links: 0, onboarded: 0, plus: 0, testflight: 0,
       tabs: { today: 0, briefings: 0, stocks: 0, history: 0 }, sections: { Tech: 0, Finance: 0, World: 0, Fashion: 0, "For you": 0 } };
@@ -597,13 +606,24 @@ async function usageTotals(env, now) {
 
 // ---- Each phone, for the owner's page (password only; the public /stats.json keeps totals only).
 
+/** A day's usage records as [{name, metadata}]. Workers KV's free plan allows only 1,000 lists a day,
+ * so a finished day is listed once and kept (32 days); only today is listed again, at most every
+ * few minutes (the callers cache their results). */
 async function usageKeys(env, day) {
+  const today = new Date().toISOString().slice(0, 10);
+  // yesterday can still get late uploads for a few hours after midnight
+  const settled = day < new Date(Date.now() - 6 * 3600e3).toISOString().slice(0, 10);
+  if (settled && day !== today) {
+    const kept = await env.REQUESTS.get(`usageday:${day}`, "json");
+    if (kept) return kept;
+  }
   let cursor, keys = [];
   do {
     const page = await env.REQUESTS.list({ prefix: `usage:${day}:`, cursor });
-    keys = keys.concat(page.keys);
+    keys = keys.concat(page.keys.map((k) => ({ name: k.name, metadata: k.metadata })));
     cursor = page.list_complete ? null : page.cursor;
   } while (cursor && keys.length < 5000);
+  if (settled && day !== today) await env.REQUESTS.put(`usageday:${day}`, JSON.stringify(keys), { expirationTtl: 32 * 86400 });
   return keys;
 }
 
@@ -647,7 +667,7 @@ async function usagePhone(env, id, now) {
 const SCOUT_MARK = `<svg viewBox="0 0 1024 1024" width="34" height="34" aria-hidden="true"><rect width="1024" height="1024" rx="230" fill="#131B2C"/><g stroke="#fff" stroke-width="30" stroke-linecap="round"><line x1="530" y1="500" x2="330" y2="286"/><line x1="530" y1="500" x2="706" y2="332"/><line x1="530" y1="500" x2="298" y2="510"/><line x1="530" y1="500" x2="426" y2="762"/><line x1="530" y1="500" x2="706" y2="670"/></g><circle cx="330" cy="286" r="70" fill="#fff"/><circle cx="706" cy="332" r="76" fill="#E25555"/><circle cx="298" cy="510" r="44" fill="#9AA3B2"/><circle cx="426" cy="762" r="58" fill="#fff"/><circle cx="706" cy="670" r="54" fill="#fff"/><circle cx="530" cy="500" r="92" fill="#fff"/></svg>`;
 
 async function statsPage(env) {
-  const d = await gatherStats(env);
+  const d = await cachedStats(env);
   const esc = (t) => String(t).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
   const fmt = (n) => Number(n || 0).toLocaleString("en-GB");
   const tile = (label, value, note = "") => `<div class="t"><div class="l">${label}</div><div class="v">${value}</div>${note ? `<div class="n">${note}</div>` : ""}</div>`;

@@ -1167,7 +1167,10 @@ export function deskCandidates(pool) {
 const AR_STORY = ['headline', 'claim', 'summary', 'key_points.*', 'market_take'];
 const AR_SECTION = ['title', 'notification', 'summary', 'highlights.*.label', 'highlights.*.text', 'points.*.text', 'movers.*.note'];
 const AR_EDITION = ['title', 'notification', 'intro', 'top_stories.*.title', 'top_stories.*.summary', 'rumour_watch.*.note', 'in_brief.*.line', 'stocks_to_watch.*.note'];
-const AR_PER_RUN = Number(process.env.AR_PER_RUN || 90);   // stories translated per run, most important and newest first
+// The Arabic edition translates the summaries the run has already written (never the news sites again):
+// every story of the last few days still in English, newest and most important first. With Haiku it
+// costs cents a day; the cap only guards against a runaway backlog.
+const AR_PER_RUN = Number(process.env.AR_PER_RUN || 300);
 
 /** The English text of an object at the given paths, as a flat map path -> text. */
 export function textFields(obj, paths) {
@@ -1286,6 +1289,7 @@ const arDone = (ar, src, fields) => ar?.src === src && Object.keys(fields).every
 
 /** Arabic copies of the stories (most important and newest first, AR_PER_RUN a run) and of every briefing. */
 export async function arabicEdition(news, briefing, apiKey, max = AR_PER_RUN) {
+  const t0 = { ...aiTokens };
   // stories
   const need = news.stories.map((s) => ({ s, fields: textFields(s, AR_STORY) }))
     .map((x) => ({ ...x, src: fingerprint(x.fields) }))
@@ -1311,7 +1315,8 @@ export async function arabicEdition(news, briefing, apiKey, max = AR_PER_RUN) {
   for (const x of briefs) { const ar = byFp.get(x.src); if (ar && ar !== x.o.ar) { x.o.ar = ar; nb++; } }
   const missing = news.stories.filter((s) => !s.ar).length;
   const partial = [...done.values(), ...bdone.values()].filter((r) => !r.complete).length;
-  log(`Arabic: ${done.size} of ${need.length} stories and ${bdone.size} briefings translated${partial ? ` (${partial} with a text or two missing, tried again next run)` : ''}${missing ? `; ${missing} stories still in English only` : ''}.`);
+  const cost = ((aiTokens.in - t0.in) * 0.10 + (aiTokens.out - t0.out) * 0.50) / 1e6;
+  log(`Arabic: ${done.size} of ${need.length} stories and ${bdone.size} briefings translated${partial ? ` (${partial} with a text or two missing, tried again next run)` : ''}${missing ? `; ${missing} stories still in English only` : ''}; about $${cost.toFixed(3)}.`);
 }
 
 const REFRESH_TOOL = {

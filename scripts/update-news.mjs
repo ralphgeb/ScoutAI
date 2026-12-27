@@ -1274,22 +1274,26 @@ async function toArabic(jobs, apiKey) {
   const out = new Map();
   for (const j of jobs) {
     const ar = Object.assign({}, ...pieces.filter((p) => p.job === j.id).map((p) => got.get(p.id) || {}));
-    // only keep it when (nearly) everything came back
-    if (Object.keys(ar).length >= Math.ceil(Object.keys(j.fields).length * 0.8)) out.set(j.id, ar);
+    // kept when nearly everything came back (better than English); marked to be tried again unless all did
+    const n = Object.keys(ar).length, all = Object.keys(j.fields).length;
+    if (n >= Math.ceil(all * 0.8)) out.set(j.id, { ar, complete: n >= all });
   }
   return out;
 }
+
+/** Translated already: for this very text, with nothing left out. */
+const arDone = (ar, src, fields) => ar?.src === src && Object.keys(fields).every((k) => ar[k]);
 
 /** Arabic copies of the stories (most important and newest first, AR_PER_RUN a run) and of every briefing. */
 export async function arabicEdition(news, briefing, apiKey, max = AR_PER_RUN) {
   // stories
   const need = news.stories.map((s) => ({ s, fields: textFields(s, AR_STORY) }))
     .map((x) => ({ ...x, src: fingerprint(x.fields) }))
-    .filter((x) => Object.keys(x.fields).length && x.s.ar?.src !== x.src)
+    .filter((x) => Object.keys(x.fields).length && !arDone(x.s.ar, x.src, x.fields))
     .sort((a, b) => newsAt(b.s).slice(0, 10).localeCompare(newsAt(a.s).slice(0, 10)) || (b.s.importance || 0) - (a.s.importance || 0))
     .slice(0, max);
   const done = await toArabic(need.map((x) => ({ id: x.s.id, fields: x.fields })), apiKey);
-  for (const x of need) { const ar = done.get(x.s.id); if (ar) x.s.ar = { ...ar, src: x.src }; }
+  for (const x of need) { const r = done.get(x.s.id); if (r) x.s.ar = { ...r.ar, src: r.complete ? x.src : 'retry' }; }
   // briefings: the main editions and every section briefing (the same text is translated once)
   const briefs = [];
   for (const e of (briefing.editions || []).slice(0, 2)) briefs.push({ o: e, paths: AR_EDITION });   // the latest two (older ones are rarely opened)
@@ -1298,15 +1302,16 @@ export async function arabicEdition(news, briefing, apiKey, max = AR_PER_RUN) {
   const byFp = new Map();
   for (const x of briefs) { x.fields = textFields(x.o, x.paths); x.src = fingerprint(x.fields); }
   // copies already translated somewhere (sections and section_editions share their text)
-  for (const x of briefs) if (x.o.ar?.src === x.src) byFp.set(x.src, x.o.ar);
+  for (const x of briefs) if (arDone(x.o.ar, x.src, x.fields)) byFp.set(x.src, x.o.ar);
   const todo = [];
   for (const x of briefs) if (!byFp.has(x.src) && !todo.some((t) => t.id === x.src) && Object.keys(x.fields).length) todo.push({ id: x.src, fields: x.fields });
   const bdone = await toArabic(todo, apiKey);
-  for (const [fp, ar] of bdone) byFp.set(fp, { ...ar, src: fp });
+  for (const [fp, r] of bdone) byFp.set(fp, { ...r.ar, src: r.complete ? fp : 'retry' });
   let nb = 0;
-  for (const x of briefs) { const ar = byFp.get(x.src); if (ar && x.o.ar?.src !== x.src) { x.o.ar = ar; nb++; } }
+  for (const x of briefs) { const ar = byFp.get(x.src); if (ar && ar !== x.o.ar) { x.o.ar = ar; nb++; } }
   const missing = news.stories.filter((s) => !s.ar).length;
-  log(`Arabic: ${done.size} of ${need.length} stories and ${bdone.size} briefings translated${missing ? `; ${missing} stories still in English only` : ''}.`);
+  const partial = [...done.values(), ...bdone.values()].filter((r) => !r.complete).length;
+  log(`Arabic: ${done.size} of ${need.length} stories and ${bdone.size} briefings translated${partial ? ` (${partial} with a text or two missing, tried again next run)` : ''}${missing ? `; ${missing} stories still in English only` : ''}.`);
 }
 
 const REFRESH_TOOL = {
@@ -2223,11 +2228,22 @@ const SECTION_FOCUS = {
   Fashion: 'luxury and high fashion: luxury houses and groups, major designers and creative directors, the big fashion weeks, and the business of luxury'
 };
 
-export async function makeSectionBriefs(stories, apiKey, now = new Date(), before = {}) {
+/** Why a section briefing reply isn't a real briefing (or '' when it is). */
+export function stubReason(x) {
+  const fake = /\b(placeholder|lorem ipsum|tbd|todo|to be (written|added|completed)|insert [a-z ]+ here)\b/i;
+  const texts = [x?.title, x?.summary, ...((x?.highlights || []).map((h) => h?.text))].map((t) => String(t || ''));
+  if (texts.some((t) => fake.test(t))) return 'placeholder text';
+  if (String(x?.title || '').trim().length < 12) return 'no title';
+  if (String(x?.summary || '').trim().length < 200) return 'summary too short';
+  if ((x?.highlights || []).filter((h) => h?.text).length < 2) return 'no highlights';
+  return '';
+}
+
+export async function makeSectionBriefs(stories, apiKey, now = new Date(), before = {}, only = null) {
   const since = new Date(now.getTime() - LEAD_HOURS * 3600e3).toISOString();
   const score = (s) => (s.sources?.length || 1) * 2 + (IMPACT_RANK[s.overall_impact] || 0) * 2 + (s.image ? 1 : 0);
   const out = {};
-  await runParallel(Object.keys(SECTION_FOCUS), PARALLEL, async (sec) => {
+  await runParallel(Object.keys(SECTION_FOCUS).filter((k) => !only || only.includes(k)), PARALLEL, async (sec) => {
     const recent = stories.filter((s) => normSection(s.section) === sec && newsAt(s) >= since)
       .sort((a, b) => score(b) - score(a));
     const global = sec === 'World' || sec === 'Finance';
@@ -2236,12 +2252,18 @@ export async function makeSectionBriefs(stories, apiKey, now = new Date(), befor
     if (pool.length < 3) return;
     const ids = new Set(pool.map((s) => s.id));
     try {
-      const x = await callClaude({
-        model: BRIEFING_MODEL, max_tokens: 3500,
+      // a reply can come back as a stub ("placeholder", no highlights): ask once more, and never publish
+      // one (the section keeps its last good briefing instead)
+      const ask = () => callClaude({
+        model: BRIEFING_MODEL, max_tokens: 6000,
         system: `You are the ${sec} editor of a news app read in the UK, the US, Europe and Asia. Using only the stories given, say what the main topic in ${SECTION_FOCUS[sec]} is right now and summarise what is happening. ${global ? 'Cover every region, in this order of weight: the US, the UK, Europe, Asia. Give each region with real news its own highlight, labelled with the region, and spread the points across regions. ' : ''}Lead with the biggest NEW story of the last 24 hours in this section; a story that mainly belongs to another section (a company's boardroom drama in World, say) leads only if it truly is this section's biggest news. ${before[sec] ? `Your last briefing led with "${before[sec]}": lead with it again only if something big happened in it since; otherwise lead with something else and mention it briefly. ` : ''}Neutral, British English, your own words. Call record_section_brief once.`,
         tools: [SECTION_TOOL], tool_choice: { type: 'tool', name: 'record_section_brief' },
         messages: [{ role: 'user', content: `It is ${now.toISOString().slice(0, 16)} UTC. Stories with news in the last 24 hours (id | where | outlets | status | latest report | headline):\n` + pool.map((s) => `${s.id} | ${s.region || 'Global'} | ${s.sources.length} outlet(s) | ${s.status} | ${newsAt(s).slice(0, 16)} | ${s.headline || s.claim}\n   ${s.summary}${(s.stocks || []).length ? '\n   Stocks: ' + s.stocks.map((k) => `${k.ticker} ${k.direction}`).join(', ') : ''}`).join('\n') }]
       }, apiKey);
+      let x = await ask();
+      let why = stubReason(x);
+      if (why) { log(`${sec} summary came back as a stub (${why}); asking again`); x = await ask(); why = stubReason(x); }
+      if (why) { log(`${sec} summary skipped: still a stub (${why}); the last one stays`); return; }
       out[sec] = {
         generated: now.toISOString(),
         lead_story_id: ids.has(x.lead_story_id) ? x.lead_story_id : pool[0].id,
@@ -2414,6 +2436,20 @@ export async function main() {
   }
   if (MODE === 'arabic') {   // Arabic copies only: every story and briefing still in English only (no new news)
     const news = await readJSON(NEWS_FILE, { stories: [] });
+    // a section briefing published as a stub (before the check existed) is written again first
+    const stubs = Object.entries(briefing.sections || {}).filter(([, b]) => b && stubReason(b)).map(([k]) => k);
+    if (stubs.length) {
+      log(`Rewriting stub section briefings: ${stubs.join(', ')}`);
+      const secs = await makeSectionBriefs(news.stories, apiKey, new Date(), {}, stubs);
+      for (const [k, b] of Object.entries(secs)) {
+        const old = briefing.sections[k];
+        briefing.sections[k] = b;
+        for (const ed of Object.values(briefing.section_editions || {})) if (ed?.[k] === old || (ed?.[k] && stubReason(ed[k]))) ed[k] = b;
+      }
+      remapBriefing(briefing, news.stories);
+      leadPictures(briefing, news.stories);
+      sectionCovers(briefing, news.stories);
+    }
     await arabicEdition(news, briefing, apiKey, news.stories.length);
     await writeJSON(NEWS_FILE, news);
     await writeJSON(BRIEFING_FILE, briefing);
@@ -2436,7 +2472,7 @@ export async function main() {
     const secs = await makeSectionBriefs(news.stories, apiKey, new Date(), lastLeads);
     briefing.sections = { ...(briefing.sections || {}), ...secs };
     const edition = londonHour() < 12 ? 'Morning' : 'Evening';
-    if (Object.keys(secs).length) briefing.section_editions = { ...(briefing.section_editions || {}), [edition]: secs };
+    if (Object.keys(secs).length) briefing.section_editions = { ...(briefing.section_editions || {}), [edition]: { ...(briefing.section_editions?.[edition] || {}), ...secs } };
     remapBriefing(briefing, news.stories);
     leadPictures(briefing, news.stories);
     sectionCovers(briefing, news.stories);
@@ -2578,7 +2614,7 @@ export async function main() {
     briefing.sections = { ...(briefing.sections || {}), ...secs };
     // the app shows the day's Morning and Evening briefings side by side: keep each edition
     const edition = londonHour() < 12 ? 'Morning' : 'Evening';
-    if (Object.keys(secs).length) briefing.section_editions = { ...(briefing.section_editions || {}), [edition]: secs };
+    if (Object.keys(secs).length) briefing.section_editions = { ...(briefing.section_editions || {}), [edition]: { ...(briefing.section_editions?.[edition] || {}), ...secs } };
   } catch (e) {
     if (e.fatal) { console.error('\n❌ ' + e.message + '\n'); process.exit(1); }
     log(`Section summaries failed: ${e.message}`);

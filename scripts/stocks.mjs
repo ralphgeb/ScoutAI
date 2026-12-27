@@ -136,6 +136,43 @@ async function summarise(symbols, data, stories, ai) {
   return out;
 }
 
+// ---------- Arabic headline titles ----------
+const TITLES_TOOL = {
+  name: 'record_arabic_titles',
+  description: 'Record the Arabic of each headline.',
+  input_schema: { type: 'object', properties: {
+    titles: { type: 'array', items: { type: 'string' }, description: 'The Arabic of each headline given, in the same order and the same number.' }
+  }, required: ['titles'] }
+};
+
+/** The headlines on each stock page in Arabic too (h.ar), for readers using the app in Arabic.
+ *  Titles already translated keep their Arabic; only new ones are sent. */
+export async function arabicHeadlines(data, prev, ai) {
+  const known = new Map();
+  for (const list of Object.values(prev?.news || {})) for (const h of list || []) if (h?.title && h.ar) known.set(h.title, h.ar);
+  const all = Object.values(data.news || {}).flat().filter((h) => h?.title);
+  for (const h of all) if (!h.ar && known.has(h.title)) h.ar = known.get(h.title);
+  const todo = [...new Set(all.filter((h) => !h.ar).map((h) => h.title))];
+  if (!todo.length) return;
+  const got = new Map();
+  for (const part of chunk(todo, 40)) {
+    try {
+      const x = await ai({
+        max_tokens: 8000,
+        system: 'You translate financial news headlines into Modern Standard Arabic, as Arab financial media (Asharq Business, Al Arabiya Business) would write them: short, natural, neutral. Keep numbers exactly. Company and product names, stock tickers and currency codes stay in Latin letters (Nvidia, AAPL, iPhone, USD). Give one Arabic headline per headline, in the same order. Call record_arabic_titles once.',
+        tools: [TITLES_TOOL], tool_choice: { type: 'tool', name: 'record_arabic_titles' },
+        messages: [{ role: 'user', content: JSON.stringify(part) }]
+      });
+      let t = x.titles;
+      if (typeof t === 'string') { try { t = JSON.parse(t); } catch { t = null; } }
+      if (!Array.isArray(t) || t.length !== part.length) { log(`Arabic titles: ${Array.isArray(t) ? t.length : 0} back for ${part.length}; that batch waits for the next run`); continue; }
+      part.forEach((title, i) => { if (typeof t[i] === 'string' && t[i].trim()) got.set(title, t[i].trim().slice(0, 240)); });
+    } catch (e) { if (e.fatal) throw e; log(`Arabic titles skipped for one batch: ${e.message}`); }
+  }
+  for (const h of all) if (!h.ar && got.has(h.title)) h.ar = got.get(h.title);
+  log(`Arabic headline titles: ${got.size} of ${todo.length} new ones translated.`);
+}
+
 // ---------- main ----------
 export async function updateStocks({ prev, watchlist, shared = [], mentioned = [], stories, ai, summariseMode = 'all' }) {
   const mode = summariseMode === 'all' ? 'all' : summariseMode === 'prices' ? 'prices' : 'stocks';
@@ -218,5 +255,6 @@ export async function updateStocks({ prev, watchlist, shared = [], mentioned = [
   }
   for (const k of Object.keys(data.summaries)) if (!shown.includes(k)) delete data.summaries[k];
   for (const k of Object.keys(data.news)) if (!shown.includes(k)) delete data.news[k];
+  if (ai) await arabicHeadlines(data, prev, ai);
   return data;
 }

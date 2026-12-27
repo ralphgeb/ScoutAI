@@ -1159,6 +1159,110 @@ export function deskCandidates(pool) {
   return [...groups.values()].filter((g) => g.length > 1).flatMap((g) => chunk(g.sort((a, b) => (a.headline || '').localeCompare(b.headline || '')), 40));
 }
 
+// ---------- Arabic ----------
+// Every story and briefing also carries an Arabic copy, `ar`: a flat map from the English field's path
+// ("headline", "key_points.2", "highlights.1.text") to its Arabic text, plus `src`, a fingerprint of the
+// English it was made from. When the English changes (a developing story rewritten), it is made again.
+// The app shows the Arabic when the reader has chosen Arabic, and the English for anything missing.
+const AR_STORY = ['headline', 'claim', 'summary', 'key_points.*', 'market_take'];
+const AR_SECTION = ['title', 'notification', 'summary', 'highlights.*.label', 'highlights.*.text', 'points.*.text', 'movers.*.note'];
+const AR_EDITION = ['title', 'notification', 'intro', 'top_stories.*.title', 'top_stories.*.summary', 'rumour_watch.*.note', 'in_brief.*.line', 'stocks_to_watch.*.note'];
+const AR_PER_RUN = Number(process.env.AR_PER_RUN || 90);   // stories translated per run, most important and newest first
+
+/** The English text of an object at the given paths, as a flat map path -> text. */
+export function textFields(obj, paths) {
+  const out = {};
+  const walk = (o, parts, at) => {
+    if (o == null) return;
+    if (!parts.length) {
+      const t = typeof o === 'string' ? o : (o && typeof o.text === 'string' ? o.text : null);
+      if (t && t.trim()) out[at] = t;
+      return;
+    }
+    const [head, ...rest] = parts;
+    if (head === '*') { if (Array.isArray(o)) o.forEach((x, i) => walk(x, rest, at ? `${at}.${i}` : String(i))); return; }
+    walk(o[head], rest, at ? `${at}.${head}` : head);
+  };
+  for (const p of paths) walk(obj, p.split('.'), '');
+  return out;
+}
+const fingerprint = (fields) => crypto.createHash('sha1').update(JSON.stringify(fields)).digest('hex').slice(0, 12);
+
+const AR_TOOL = {
+  name: 'record_arabic',
+  description: 'Record the Arabic translations.',
+  input_schema: {
+    type: 'object',
+    properties: {
+      items: {
+        type: 'array',
+        items: {
+          type: 'object',
+          properties: {
+            id: { type: 'string' },
+            ar: { type: 'object', description: 'The same keys as given, each with its Arabic translation.', additionalProperties: { type: 'string' } },
+          },
+          required: ['id', 'ar'],
+        },
+      },
+    },
+    required: ['items'],
+  },
+};
+
+/** Translates [{id, fields}] into Arabic, a few per request; returns Map id -> {path: arabic}. */
+async function toArabic(jobs, apiKey, per = 6) {
+  const out = new Map();
+  await runParallel(chunk(jobs, per), PARALLEL, async (batch) => {
+    try {
+      const input = await callClaude({
+        model: MODEL, max_tokens: 8000,
+        system: 'You translate a news app into Modern Standard Arabic, as a professional Arab newsroom (Asharq Al-Awsat, Al Jazeera, BBC Arabic) would write it: natural, concise, neutral. Keep the meaning, numbers and dates exactly. Write well-known names the way Arabic media do (ترامب، أبل، إنفيديا); keep stock tickers, currency codes and product names in Latin letters (AAPL, NVDA, USD, iPhone). Headlines stay short. Give every key back with its translation, nothing else. Call record_arabic once.',
+        tools: [AR_TOOL], tool_choice: { type: 'tool', name: 'record_arabic' },
+        messages: [{ role: 'user', content: JSON.stringify(batch.map((j) => ({ id: j.id, en: j.fields }))) }],
+      }, apiKey);
+      for (const it of input.items || []) {
+        const job = batch.find((j) => j.id === it?.id);
+        if (!job || !it.ar || typeof it.ar !== 'object') continue;
+        const ar = {};
+        for (const k of Object.keys(job.fields)) if (typeof it.ar[k] === 'string' && it.ar[k].trim()) ar[k] = it.ar[k].trim();
+        // only keep it when (nearly) everything came back
+        if (Object.keys(ar).length >= Math.ceil(Object.keys(job.fields).length * 0.8)) out.set(job.id, ar);
+      }
+    } catch (e) { if (e.fatal) throw e; log(`Arabic: ${e.message}`); }
+  });
+  return out;
+}
+
+/** Arabic copies of the stories (most important and newest first, AR_PER_RUN a run) and of every briefing. */
+export async function arabicEdition(news, briefing, apiKey) {
+  // stories
+  const need = news.stories.map((s) => ({ s, fields: textFields(s, AR_STORY) }))
+    .map((x) => ({ ...x, src: fingerprint(x.fields) }))
+    .filter((x) => Object.keys(x.fields).length && x.s.ar?.src !== x.src)
+    .sort((a, b) => newsAt(b.s).slice(0, 10).localeCompare(newsAt(a.s).slice(0, 10)) || (b.s.importance || 0) - (a.s.importance || 0))
+    .slice(0, AR_PER_RUN);
+  const done = await toArabic(need.map((x) => ({ id: x.s.id, fields: x.fields })), apiKey);
+  for (const x of need) { const ar = done.get(x.s.id); if (ar) x.s.ar = { ...ar, src: x.src }; }
+  // briefings: the main editions and every section briefing (the same text is translated once)
+  const briefs = [];
+  for (const e of (briefing.editions || []).slice(0, 2)) briefs.push({ o: e, paths: AR_EDITION });   // the latest two (older ones are rarely opened)
+  for (const b of Object.values(briefing.sections || {})) if (b) briefs.push({ o: b, paths: AR_SECTION });
+  for (const ed of Object.values(briefing.section_editions || {})) for (const b of Object.values(ed || {})) if (b) briefs.push({ o: b, paths: AR_SECTION });
+  const byFp = new Map();
+  for (const x of briefs) { x.fields = textFields(x.o, x.paths); x.src = fingerprint(x.fields); }
+  // copies already translated somewhere (sections and section_editions share their text)
+  for (const x of briefs) if (x.o.ar?.src === x.src) byFp.set(x.src, x.o.ar);
+  const todo = [];
+  for (const x of briefs) if (!byFp.has(x.src) && !todo.some((t) => t.id === x.src) && Object.keys(x.fields).length) todo.push({ id: x.src, fields: x.fields });
+  const bdone = await toArabic(todo, apiKey, 1);
+  for (const [fp, ar] of bdone) byFp.set(fp, { ...ar, src: fp });
+  let nb = 0;
+  for (const x of briefs) { const ar = byFp.get(x.src); if (ar && x.o.ar?.src !== x.src) { x.o.ar = ar; nb++; } }
+  const missing = news.stories.filter((s) => !s.ar).length;
+  log(`Arabic: ${done.size} of ${need.length} stories and ${bdone.size} briefings translated${missing ? `; ${missing} stories still in English only` : ''}.`);
+}
+
 const REFRESH_TOOL = {
   name: 'record_updates',
   description: 'Record the updated stories.',
@@ -2283,6 +2387,7 @@ export async function main() {
     leadPictures(briefing, news.stories);
     sectionCovers(briefing, news.stories);
     await runPhotoDesk(briefing, news.stories, apiKey);
+    try { await arabicEdition(news, briefing, apiKey); } catch (e) { if (e.fatal) throw e; log(`Arabic failed: ${e.message}`); }
     briefing.updated = news.updated = new Date().toISOString();
     await writeJSON(NEWS_FILE, news);
     await writeJSON(BRIEFING_FILE, briefing);
@@ -2429,6 +2534,10 @@ export async function main() {
   leadPictures(briefing, news.stories);
   sectionCovers(briefing, news.stories);
   await runPhotoDesk(briefing, news.stories, apiKey);
+  try { await arabicEdition(news, briefing, apiKey); } catch (e) {
+    if (e.fatal) { console.error('\n❌ ' + e.message + '\n'); process.exit(1); }
+    log(`Arabic failed: ${e.message}`);
+  }
   briefing.updated = new Date().toISOString();
 
   await doStocks('all');

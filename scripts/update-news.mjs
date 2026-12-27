@@ -1234,7 +1234,9 @@ async function toArabic(jobs, apiKey) {
   if (cur.length) batches.push(cur);
   const got = new Map();   // piece id -> Arabic fields
   let failed = 0;
-  await runParallel(batches, PARALLEL, async (batch) => {
+  // the answer sometimes comes back as JSON inside a string; take it either way
+  const obj = (v) => { if (typeof v !== 'string') return v; try { return JSON.parse(v); } catch { return null; } };
+  const send = async (batch) => {
     try {
       const input = await callClaude({
         model: MODEL, max_tokens: 16000,
@@ -1242,16 +1244,26 @@ async function toArabic(jobs, apiKey) {
         tools: [AR_TOOL], tool_choice: { type: 'tool', name: 'record_arabic' },
         messages: [{ role: 'user', content: JSON.stringify(batch.map((p) => ({ id: p.id, en: p.fields }))) }],
       }, apiKey);
-      for (const it of input.items || []) {
-        const p = batch.find((x) => x.id === it?.id);
-        if (!p || !it.ar || typeof it.ar !== 'object') continue;
+      for (const raw of obj(input.items) || []) {
+        const it = obj(raw);
+        const p = batch.find((x) => x.id === it?.id) || (batch.length === 1 ? batch[0] : null);
+        const arObj = obj(it?.ar);
+        if (!p || !arObj || typeof arObj !== 'object') continue;
+        it.ar = arObj;
         const ar = {};
         for (const k of Object.keys(p.fields)) if (typeof it.ar[k] === 'string' && it.ar[k].trim()) ar[k] = it.ar[k].trim();
         got.set(p.id, ar);
       }
     } catch (e) { if (e.fatal) throw e; failed++; log(`Arabic: ${e.message}`); }
-  });
-  if (failed) log(`Arabic: ${failed} of ${batches.length} requests failed.`);
+  };
+  // translation needs no batch queue: many requests at once keeps a big catch-up to minutes
+  const AR_PARALLEL = Number(process.env.AR_PARALLEL || 12);
+  await runParallel(batches, AR_PARALLEL, send);
+  // anything that came back incomplete gets one more try, one piece per request
+  const short = pieces.filter((p) => Object.keys(got.get(p.id) || {}).length < Object.keys(p.fields).length);
+  if (short.length) await runParallel(short.map((p) => [p]), AR_PARALLEL, send);
+  const still = pieces.filter((p) => Object.keys(got.get(p.id) || {}).length < Object.keys(p.fields).length);
+  log(`Arabic: ${batches.length + short.length} requests${failed ? `, ${failed} failed` : ''}; ${short.length} pieces retried, ${still.length} still incomplete${still.length ? ` (e.g. missing ${Object.keys(still[0].fields).filter((k) => !(got.get(still[0].id) || {})[k]).slice(0, 4).join(', ')})` : ''}.`);
   const out = new Map();
   for (const j of jobs) {
     const ar = Object.assign({}, ...pieces.filter((p) => p.job === j.id).map((p) => got.get(p.id) || {}));

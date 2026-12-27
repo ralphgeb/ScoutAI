@@ -1247,6 +1247,8 @@ async function toArabic(jobs, apiKey) {
       for (const raw of obj(input.items) || []) {
         const it = obj(raw);
         const p = batch.find((x) => x.id === it?.id) || (batch.length === 1 ? batch[0] : null);
+        // one text alone: whatever came back is its translation, even split into paragraphs
+        if (p && batch.length === 1 && Object.keys(p.fields).length === 1 && Array.isArray(obj(it?.ar)) && obj(it.ar).length > 1) it.ar = [obj(it.ar).join('\n\n')];
         const list = obj(it?.ar);
         if (!p || !Array.isArray(list)) continue;
         const keys = Object.keys(p.fields);
@@ -1261,10 +1263,14 @@ async function toArabic(jobs, apiKey) {
   const AR_PARALLEL = Number(process.env.AR_PARALLEL || 12);
   await runParallel(batches, AR_PARALLEL, send);
   // anything that came back incomplete gets one more try, one piece per request
+  // (each missing text on its own, so a long text split into paragraphs can't put the list out of step)
   const short = pieces.filter((p) => Object.keys(got.get(p.id) || {}).length < Object.keys(p.fields).length);
-  if (short.length) await runParallel(short.map((p) => [p]), AR_PARALLEL, send);
+  const singles = short.flatMap((p) => Object.entries(p.fields).filter(([k]) => !(got.get(p.id) || {})[k])
+    .map(([k, v]) => ({ id: `${p.id}~${k}`, piece: p.id, fields: { [k]: v } })));
+  if (singles.length) await runParallel(singles.map((x) => [x]), AR_PARALLEL, send);
+  for (const x of singles) { const ar = got.get(x.id); if (ar) got.set(x.piece, { ...(got.get(x.piece) || {}), ...ar }); }
   const still = pieces.filter((p) => Object.keys(got.get(p.id) || {}).length < Object.keys(p.fields).length);
-  log(`Arabic: ${batches.length + short.length} requests${failed ? `, ${failed} failed` : ''}; ${short.length} pieces retried, ${still.length} still incomplete${still.length ? ` (e.g. missing ${Object.keys(still[0].fields).filter((k) => !(got.get(still[0].id) || {})[k]).slice(0, 4).join(', ')})` : ''}.`);
+  log(`Arabic: ${batches.length + short.length} requests${failed ? `, ${failed} failed` : ''}; ${singles.length} texts retried one by one, ${still.length} still incomplete${still.length ? ` (e.g. missing ${Object.keys(still[0].fields).filter((k) => !(got.get(still[0].id) || {})[k]).slice(0, 4).join(', ')})` : ''}.`);
   const out = new Map();
   for (const j of jobs) {
     const ar = Object.assign({}, ...pieces.filter((p) => p.job === j.id).map((p) => got.get(p.id) || {}));

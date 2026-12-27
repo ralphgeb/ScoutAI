@@ -1200,7 +1200,7 @@ const AR_TOOL = {
           type: 'object',
           properties: {
             id: { type: 'string' },
-            ar: { type: 'object', description: 'The same keys as given, each with its Arabic translation.', additionalProperties: { type: 'string' } },
+            ar: { type: 'array', items: { type: 'string' }, description: 'The Arabic translation of every text in en, in the same order: exactly as many entries as en has.' },
           },
           required: ['id', 'ar'],
         },
@@ -1240,18 +1240,19 @@ async function toArabic(jobs, apiKey) {
     try {
       const input = await callClaude({
         model: MODEL, max_tokens: 16000,
-        system: 'You translate a news app into Modern Standard Arabic, as a professional Arab newsroom (Asharq Al-Awsat, Al Jazeera, BBC Arabic) would write it: natural, concise, neutral. Keep the meaning, numbers and dates exactly. Write well-known names the way Arabic media do (ترامب، أبل، إنفيديا); keep stock tickers, currency codes and product names in Latin letters (AAPL, NVDA, USD, iPhone). Headlines stay short. Give every key back with its translation, nothing else. Call record_arabic once.',
+        system: 'You translate a news app into Modern Standard Arabic, as a professional Arab newsroom (Asharq Al-Awsat, Al Jazeera, BBC Arabic) would write it: natural, concise, neutral. Keep the meaning, numbers and dates exactly. Write well-known names the way Arabic media do (ترامب، أبل، إنفيديا); keep stock tickers, currency codes and product names in Latin letters (AAPL, NVDA, USD, iPhone). Headlines stay short. For every item, give back its id and the Arabic of each text in en, in the same order and the same number of entries. Call record_arabic once.',
         tools: [AR_TOOL], tool_choice: { type: 'tool', name: 'record_arabic' },
-        messages: [{ role: 'user', content: JSON.stringify(batch.map((p) => ({ id: p.id, en: p.fields }))) }],
+        messages: [{ role: 'user', content: JSON.stringify(batch.map((p) => ({ id: p.id, en: Object.values(p.fields) }))) }],
       }, apiKey);
       for (const raw of obj(input.items) || []) {
         const it = obj(raw);
         const p = batch.find((x) => x.id === it?.id) || (batch.length === 1 ? batch[0] : null);
-        const arObj = obj(it?.ar);
-        if (!p || !arObj || typeof arObj !== 'object') continue;
-        it.ar = arObj;
-        const ar = {};
-        for (const k of Object.keys(p.fields)) if (typeof it.ar[k] === 'string' && it.ar[k].trim()) ar[k] = it.ar[k].trim();
+        const list = obj(it?.ar);
+        if (!p || !Array.isArray(list)) continue;
+        const keys = Object.keys(p.fields);
+        if (list.length !== keys.length) continue;   // out of step: no way to tell which text is which
+        const ar = { ...(got.get(p.id) || {}) };
+        keys.forEach((k, i) => { if (typeof list[i] === 'string' && list[i].trim()) ar[k] = list[i].trim(); });
         got.set(p.id, ar);
       }
     } catch (e) { if (e.fatal) throw e; failed++; log(`Arabic: ${e.message}`); }

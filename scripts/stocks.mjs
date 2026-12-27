@@ -208,7 +208,7 @@ export async function updateStocks({ prev, watchlist, shared = [], mentioned = [
   // AI summaries: all of them twice a day, only missing ones when you add a stock, none hourly.
   if (mode !== 'prices' && ai) {
     const ok = shown.filter((s) => data.quotes[s]?.price != null && (summarisable(s) || data.top.includes(s)));
-    const need = mode === 'all' ? ok : ok.filter((s) => !data.summaries[s]);
+    const need = mode === 'all' ? ok : ok.filter((s) => !data.summaries[s] || !data.summaries[s].ar);   // no Arabic yet counts as missing
     if (need.length) {
       const fresh = await summarise(need, data, stories, ai);
       Object.assign(data.summaries, fresh);

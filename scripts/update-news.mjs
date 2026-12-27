@@ -1211,37 +1211,64 @@ const AR_TOOL = {
 };
 
 /** Translates [{id, fields}] into Arabic, a few per request; returns Map id -> {path: arabic}. */
-async function toArabic(jobs, apiKey, per = 6) {
-  const out = new Map();
-  await runParallel(chunk(jobs, per), PARALLEL, async (batch) => {
+async function toArabic(jobs, apiKey) {
+  // Arabic takes about three times the tokens of English, so each request carries about 2,500
+  // characters of English: long briefings are cut into pieces and put back together afterwards.
+  const LIMIT = 2500;
+  const pieces = [];
+  for (const j of jobs) {
+    let cur = {}, size = 0, n = 0;
+    for (const [k, v] of Object.entries(j.fields)) {
+      if (size && size + v.length > LIMIT) { pieces.push({ id: `${j.id}#${n++}`, job: j.id, fields: cur }); cur = {}; size = 0; }
+      cur[k] = v; size += v.length;
+    }
+    if (size) pieces.push({ id: `${j.id}#${n}`, job: j.id, fields: cur });
+  }
+  const batches = [];
+  let cur = [], size = 0;
+  for (const p of pieces) {
+    const len = Object.values(p.fields).join('').length;
+    if (cur.length && size + len > LIMIT) { batches.push(cur); cur = []; size = 0; }
+    cur.push(p); size += len;
+  }
+  if (cur.length) batches.push(cur);
+  const got = new Map();   // piece id -> Arabic fields
+  let failed = 0;
+  await runParallel(batches, PARALLEL, async (batch) => {
     try {
       const input = await callClaude({
-        model: MODEL, max_tokens: 8000,
+        model: MODEL, max_tokens: 16000,
         system: 'You translate a news app into Modern Standard Arabic, as a professional Arab newsroom (Asharq Al-Awsat, Al Jazeera, BBC Arabic) would write it: natural, concise, neutral. Keep the meaning, numbers and dates exactly. Write well-known names the way Arabic media do (ترامب، أبل، إنفيديا); keep stock tickers, currency codes and product names in Latin letters (AAPL, NVDA, USD, iPhone). Headlines stay short. Give every key back with its translation, nothing else. Call record_arabic once.',
         tools: [AR_TOOL], tool_choice: { type: 'tool', name: 'record_arabic' },
-        messages: [{ role: 'user', content: JSON.stringify(batch.map((j) => ({ id: j.id, en: j.fields }))) }],
+        messages: [{ role: 'user', content: JSON.stringify(batch.map((p) => ({ id: p.id, en: p.fields }))) }],
       }, apiKey);
       for (const it of input.items || []) {
-        const job = batch.find((j) => j.id === it?.id);
-        if (!job || !it.ar || typeof it.ar !== 'object') continue;
+        const p = batch.find((x) => x.id === it?.id);
+        if (!p || !it.ar || typeof it.ar !== 'object') continue;
         const ar = {};
-        for (const k of Object.keys(job.fields)) if (typeof it.ar[k] === 'string' && it.ar[k].trim()) ar[k] = it.ar[k].trim();
-        // only keep it when (nearly) everything came back
-        if (Object.keys(ar).length >= Math.ceil(Object.keys(job.fields).length * 0.8)) out.set(job.id, ar);
+        for (const k of Object.keys(p.fields)) if (typeof it.ar[k] === 'string' && it.ar[k].trim()) ar[k] = it.ar[k].trim();
+        got.set(p.id, ar);
       }
-    } catch (e) { if (e.fatal) throw e; log(`Arabic: ${e.message}`); }
+    } catch (e) { if (e.fatal) throw e; failed++; log(`Arabic: ${e.message}`); }
   });
+  if (failed) log(`Arabic: ${failed} of ${batches.length} requests failed.`);
+  const out = new Map();
+  for (const j of jobs) {
+    const ar = Object.assign({}, ...pieces.filter((p) => p.job === j.id).map((p) => got.get(p.id) || {}));
+    // only keep it when (nearly) everything came back
+    if (Object.keys(ar).length >= Math.ceil(Object.keys(j.fields).length * 0.8)) out.set(j.id, ar);
+  }
   return out;
 }
 
 /** Arabic copies of the stories (most important and newest first, AR_PER_RUN a run) and of every briefing. */
-export async function arabicEdition(news, briefing, apiKey) {
+export async function arabicEdition(news, briefing, apiKey, max = AR_PER_RUN) {
   // stories
   const need = news.stories.map((s) => ({ s, fields: textFields(s, AR_STORY) }))
     .map((x) => ({ ...x, src: fingerprint(x.fields) }))
     .filter((x) => Object.keys(x.fields).length && x.s.ar?.src !== x.src)
     .sort((a, b) => newsAt(b.s).slice(0, 10).localeCompare(newsAt(a.s).slice(0, 10)) || (b.s.importance || 0) - (a.s.importance || 0))
-    .slice(0, AR_PER_RUN);
+    .slice(0, max);
   const done = await toArabic(need.map((x) => ({ id: x.s.id, fields: x.fields })), apiKey);
   for (const x of need) { const ar = done.get(x.s.id); if (ar) x.s.ar = { ...ar, src: x.src }; }
   // briefings: the main editions and every section briefing (the same text is translated once)
@@ -1255,7 +1282,7 @@ export async function arabicEdition(news, briefing, apiKey) {
   for (const x of briefs) if (x.o.ar?.src === x.src) byFp.set(x.src, x.o.ar);
   const todo = [];
   for (const x of briefs) if (!byFp.has(x.src) && !todo.some((t) => t.id === x.src) && Object.keys(x.fields).length) todo.push({ id: x.src, fields: x.fields });
-  const bdone = await toArabic(todo, apiKey, 1);
+  const bdone = await toArabic(todo, apiKey);
   for (const [fp, ar] of bdone) byFp.set(fp, { ...ar, src: fp });
   let nb = 0;
   for (const x of briefs) { const ar = byFp.get(x.src); if (ar && x.o.ar?.src !== x.src) { x.o.ar = ar; nb++; } }
@@ -2364,6 +2391,14 @@ export async function main() {
     await writeJSON(NEWS_FILE, news);
     await writeJSON(BRIEFING_FILE, briefing);
     log(await publishFile('news.json', news) && await publishFile('briefing.json', briefing) ? 'New pictures published.' : 'New pictures not published.');
+    return;
+  }
+  if (MODE === 'arabic') {   // Arabic copies only: every story and briefing still in English only (no new news)
+    const news = await readJSON(NEWS_FILE, { stories: [] });
+    await arabicEdition(news, briefing, apiKey, news.stories.length);
+    await writeJSON(NEWS_FILE, news);
+    await writeJSON(BRIEFING_FILE, briefing);
+    log(await publishFile('news.json', news) && await publishFile('briefing.json', briefing) ? 'Arabic published.' : 'Arabic not published.');
     return;
   }
   if (MODE === 'editor') {   // the editor-in-chief again on today's stories: new front page and briefings (no new news)

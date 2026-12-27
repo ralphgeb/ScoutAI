@@ -2,8 +2,9 @@
 // at when the last updates actually happened. GitHub often starts scheduled runs
 // late, or skips some, so instead of trusting the exact start time, the workflow
 // checks every 30 minutes and catches up on anything that is due.
-//   full   = news + briefings (from 5:00 for the morning, from 16:30 for the evening, until each has run)
-//   notify = the morning notification (from about 7:00, once the briefing is ready)
+//   full   = news + briefings, once a day from 6:00 Saudi time (3:00 UTC: 3:00 London in winter,
+//            4:00 in summer), so the morning briefing is ready by 7:00 in Riyadh
+//   notify = the morning notification (from 6:55 Saudi time, once the briefing is ready)
 //   prices = stock prices (weekdays, every 30 minutes, 7:00 to 22:30)
 //   none   = nothing to do
 import fs from 'node:fs';
@@ -22,14 +23,19 @@ const parts = Object.fromEntries(new Intl.DateTimeFormat('en-GB', {
 const mins = Number(parts.hour) * 60 + Number(parts.minute);
 const weekday = !['Sat', 'Sun'].includes(parts.weekday);
 
+// Saudi Arabia keeps UTC+3 all year: the news follows Riyadh's morning, prices follow London's market hours.
+const RIYADH = 3 * 60;
+const riyadhNow = new Date(now.getTime() + RIYADH * 60e3);
+const rMins = riyadhNow.getUTCHours() * 60 + riyadhNow.getUTCMinutes();
+const riyadhToday = (m) => Date.UTC(riyadhNow.getUTCFullYear(), riyadhNow.getUTCMonth(), riyadhNow.getUTCDate(), 0, m) - RIYADH * 60e3;
+
 // The UTC instant of a London clock time today.
 const offsetMin = Math.round((Date.UTC(+parts.year, +parts.month - 1, +parts.day, +parts.hour, +parts.minute) - Math.floor(now.getTime() / 60e3) * 60e3) / 60e3);
 const londonToday = (m) => Date.UTC(+parts.year, +parts.month - 1, +parts.day, 0, m) - offsetMin * 60e3;
 
-// London time, so it follows the clock change; the afternoon one writes the Evening edition
-// The afternoon run (Evening briefings at 16:30 London) is off for now; set EVENING to true to bring it back.
+// Riyadh time. Once a day; the afternoon run (Evening briefings, 19:30 Riyadh) is off: set EVENING to true to bring it back.
 const EVENING = false;
-const SLOTS = [{ name: 'morning', at: 5 * 60, catchUp: 8 * 60 }, ...(EVENING ? [{ name: 'afternoon', at: 16 * 60 + 30, catchUp: 5 * 60 }] : [])];
+const SLOTS = [{ name: 'morning', at: 6 * 60, catchUp: 8 * 60 }, ...(EVENING ? [{ name: 'afternoon', at: 19 * 60 + 30, catchUp: 5 * 60 }] : [])];
 
 const lastNews = time(read('news.json').updated);
 // Prices live on the Scout service now (see publish.mjs); the repository's copy is the fallback.
@@ -42,16 +48,16 @@ try {
 let mode = 'none';
 let why = `London ${parts.weekday} ${parts.hour}:${parts.minute}: nothing due.`;
 for (const s of SLOTS) {
-  if (mins >= s.at && mins < s.at + s.catchUp && lastNews < londonToday(s.at)) {
+  if (rMins >= s.at && rMins < s.at + s.catchUp && lastNews < riyadhToday(s.at)) {
     mode = 'full';
     why = `The ${s.name} update is due (last news update: ${lastNews ? new Date(lastNews).toISOString() : 'never'}).`;
   }
 }
-// Morning notification: from 6:55, once the day's briefing is ready, once a day.
+// Morning notification: from 6:55 Riyadh time, once the day's briefing is ready, once a day.
 const NOTIFY_AT = 6 * 60 + 55;
 const push = read('push.json');
-if (mode === 'none' && Object.keys(push.devices || {}).length && mins >= NOTIFY_AT && mins < 13 * 60
-    && lastNews >= londonToday(SLOTS[0].at) && time(push.lastSent) < londonToday(NOTIFY_AT)) {
+if (mode === 'none' && Object.keys(push.devices || {}).length && rMins >= NOTIFY_AT && rMins < 14 * 60
+    && lastNews >= riyadhToday(SLOTS[0].at) && time(push.lastSent) < riyadhToday(NOTIFY_AT)) {
   mode = 'notify';
   why = 'The morning notification is due.';
 }

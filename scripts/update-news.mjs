@@ -23,7 +23,7 @@ const MAX_TRIAGE = 1900;       // headlines checked in the quick first pass (che
 const TRIAGE_BATCH = 60;       // headlines per quick-pass request
 const BATCH_SIZE = 6;          // articles per full-analysis request
 // Batch mode (scheduled updates): requests go through Anthropic's Message Batches
-// API at half price. It can take a while, so the daily update starts at 5:00.
+// API at half price. It can take a while, so the daily update starts at 6:00 Saudi time (3:00 UTC), an hour before it's due.
 const USE_BATCH = /^(1|true|yes)$/i.test(process.env.AI_BATCH || '');
 const BATCH_WAIT_MIN = Number(process.env.BATCH_WAIT_MIN || 25); // after this, unfinished requests are sent normally
 const PARALLEL = USE_BATCH ? 100 : 3; // AI requests running at the same time

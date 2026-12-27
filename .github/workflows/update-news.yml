@@ -3,15 +3,16 @@ name: Update news
 on:
   schedule:
     # Checks every 30 minutes whether anything is due (London time):
-    #   - the news and Today briefing once a day from 6:00 (at half price
-    #     through the AI batch queue, which can take a while, so it is ready early)
+    #   - the news and Today briefing once a day from 6:00 Saudi time (3:00 UTC), at half price
+    #     through the AI batch queue, so it is ready by 7:00 in Riyadh (4:00 London in winter)
     #   - stock prices every 30 minutes on weekdays (published to the Scout service, see scripts/publish.mjs)
     # GitHub often starts scheduled runs late or skips some, so the updater
     # catches up on anything missed instead of relying on exact times.
     # Checks with nothing to do take a few seconds.
     - cron: "12,42 * * * *"
-    # Just before 7:00 London time (summer and winter) for the morning notification.
-    - cron: "56 4,5 * * *"
+    # 6:56 Saudi time for the morning notification, and 6:02 to start the update on time.
+    - cron: "56 3 * * *"
+    - cron: "2 3 * * *"
   workflow_dispatch:          # the "Run workflow" button and the app's refresh button
     inputs:
       briefing:

@@ -88,15 +88,17 @@ const SUMMARY_TOOL = {
     symbol: { type: 'string' },
     headline: { type: 'string', description: 'What is happening with the company, as a short headline, max 70 characters.' },
     summary: { type: 'string', description: '2-4 sentences: what is going on with the company and its shares right now, based only on the stories and price moves given. If there are no stories or headlines, say there is no major news right now and describe the price move. Never invent news.' },
-    sentiment: { type: 'string', enum: ['positive', 'negative', 'mixed', 'neutral'] }
-  }, required: ['symbol', 'headline', 'summary', 'sentiment'] } } }, required: ['items'] }
+    sentiment: { type: 'string', enum: ['positive', 'negative', 'mixed', 'neutral'] },
+    headline_ar: { type: 'string', description: 'The headline in Modern Standard Arabic, as Arab financial media would write it (tickers and product names stay in Latin letters).' },
+    summary_ar: { type: 'string', description: 'The summary in Modern Standard Arabic, same meaning and numbers.' }
+  }, required: ['symbol', 'headline', 'summary', 'sentiment', 'headline_ar', 'summary_ar'] } } }, required: ['items'] }
 };
 
 function pct(a, b) { return a != null && b ? r2(((a - b) / b) * 100) : null; }
 
 async function summarise(symbols, data, stories, ai) {
   const out = {};
-  for (const part of chunk(symbols, 8)) {
+  for (const part of chunk(symbols, 5)) {
     const blocks = part.map((sym) => {
       const q = data.quotes[sym];
       const ch = data.charts[sym] || {};
@@ -113,7 +115,7 @@ async function summarise(symbols, data, stories, ai) {
     }).join('\n\n');
     try {
       const x = await ai({
-        max_tokens: 3000,
+        max_tokens: 8000,
         system: 'You write short, neutral company updates for a stocks screen in a news app. Use only the information given. British English. Not financial advice, so don’t recommend buying or selling. Call record_stock_summaries once with one item per company.',
         tools: [SUMMARY_TOOL], tool_choice: { type: 'tool', name: 'record_stock_summaries' },
         messages: [{ role: 'user', content: blocks }]
@@ -124,7 +126,9 @@ async function summarise(symbols, data, stories, ai) {
           headline: String(it.headline || '').slice(0, 100),
           summary: String(it.summary || '').slice(0, 700),
           sentiment: ['positive', 'negative', 'mixed', 'neutral'].includes(it.sentiment) ? it.sentiment : 'neutral',
-          generated: new Date().toISOString()
+          generated: new Date().toISOString(),
+          // for readers who use the app in Arabic
+          ...(it.headline_ar && it.summary_ar ? { ar: { headline: String(it.headline_ar).slice(0, 140), summary: String(it.summary_ar).slice(0, 1200) } } : {})
         };
       }
     } catch (e) { if (e.fatal) throw e; log(`AI summaries skipped for one batch: ${e.message}`); }

@@ -2,8 +2,9 @@
 // at when the last updates actually happened. GitHub often starts scheduled runs
 // late, or skips some, so instead of trusting the exact start time, the workflow
 // checks every 30 minutes and catches up on anything that is due.
-//   full   = news + briefings, once a day from 6:00 Saudi time (3:00 UTC: 3:00 London in winter,
-//            4:00 in summer), so the morning briefing is ready by 7:00 in Riyadh
+//   full   = news + briefings, once a day from 5:45 Saudi time (2:45 UTC: 2:45 London in winter,
+//            3:45 in summer), so the morning briefing is ready by about 6:30 in Riyadh
+//   breaking = from 9:00 Saudi time, a quick look for big news since the morning run
 //   notify = the morning notification (from 6:55 Saudi time, once the briefing is ready)
 //   prices = stock prices (weekdays, every 30 minutes, 7:00 to 22:30)
 //   none   = nothing to do
@@ -35,7 +36,7 @@ const londonToday = (m) => Date.UTC(+parts.year, +parts.month - 1, +parts.day, 0
 
 // Riyadh time. Once a day; the afternoon run (Evening briefings, 19:30 Riyadh) is off: set EVENING to true to bring it back.
 const EVENING = false;
-const SLOTS = [{ name: 'morning', at: 6 * 60, catchUp: 8 * 60 }, ...(EVENING ? [{ name: 'afternoon', at: 19 * 60 + 30, catchUp: 5 * 60 }] : [])];
+const SLOTS = [{ name: 'morning', at: 5 * 60 + 45, catchUp: 8 * 60 }, ...(EVENING ? [{ name: 'afternoon', at: 19 * 60 + 30, catchUp: 5 * 60 }] : [])];
 
 const lastNews = time(read('news.json').updated);
 // Prices live on the Scout service now (see publish.mjs); the repository's copy is the fallback.
@@ -52,6 +53,14 @@ for (const s of SLOTS) {
     mode = 'full';
     why = `The ${s.name} update is due (last news update: ${lastNews ? new Date(lastNews).toISOString() : 'never'}).`;
   }
+}
+// Breaking news: from 9:00 Riyadh (6:00 London in winter), once the morning run is out, one quick
+// look for big news since (mode "breaking", about a cent).
+const BREAKING_AT = 9 * 60;
+if (mode === 'none' && rMins >= BREAKING_AT && rMins < BREAKING_AT + 3 * 60
+    && lastNews >= riyadhToday(SLOTS[0].at) && time(read('news.json').breaking_checked) < riyadhToday(BREAKING_AT)) {
+  mode = 'breaking';
+  why = 'The breaking-news check is due.';
 }
 // Morning notification: from 6:55 Riyadh time, once the day's briefing is ready, once a day.
 const NOTIFY_AT = 6 * 60 + 55;

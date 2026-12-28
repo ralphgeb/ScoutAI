@@ -1815,10 +1815,10 @@ function shouldMakeBriefing(briefing) {
   if (process.env.GITHUB_EVENT_NAME === 'schedule') return true;
   const last = briefing.editions?.[0];
   if (!last) return true;
-  // The morning run (from 6:00 Riyadh, 3:00 UTC) always writes the day's Morning briefing, even when
+  // The morning run (from 5:45 Riyadh, 2:45 UTC) always writes the day's Morning briefing, even when
   // a manual run made one late the evening before.
   const now = new Date();
-  const morning = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), 3);
+  const morning = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), 2, 30);
   if (now.getTime() >= morning && now.getUTCHours() < 12 && new Date(last.generated).getTime() < morning) return true;
   // On a manual refresh: make one if the latest is old.
   return Date.now() - new Date(last.generated).getTime() > 8 * 3600e3;
@@ -2336,6 +2336,78 @@ async function runPhotoDesk(briefing, stories, apiKey) {
 }
 
 // ---------- Main ----------
+// ---------- Breaking news ----------
+// About two and a half hours after the morning run (9:00 Riyadh, 6:00 London in winter), one quick look
+// at the last few hours of headlines: only really big news we don't have yet (a war, an attack, a head of
+// state, a market shock, a giant deal) is written up, added to the top stories and translated. Nothing
+// else is redone, so it costs about a cent: the headlines are read for free, one small AI call picks,
+// and at most BREAKING_MAX stories are written.
+const BREAKING_HOURS = 3;
+const BREAKING_MAX = 3;
+const BREAKING_TOOL = {
+  name: 'record_breaking',
+  description: 'Record the headlines that are big breaking news.',
+  input_schema: {
+    type: 'object',
+    properties: {
+      picks: { type: 'array', maxItems: BREAKING_MAX, items: { type: 'object', properties: {
+        i: { type: 'integer', description: 'Headline number.' },
+        why: { type: 'string', description: 'A few words: why it is big.' },
+      }, required: ['i', 'why'] } },
+    },
+    required: ['picks'],
+  },
+};
+
+export async function breakingNews(news, briefing, feeds, seen, apiKey) {
+  const t0 = { ...aiTokens };
+  const since = Date.now() - BREAKING_HOURS * 3600e3;
+  const fresh = (await collect(feeds, seen)).filter((a) => Date.parse(a.published) >= since && !/markets\.ft\.com\/data\/announce/i.test(a.link || ''));
+  news.breaking_checked = new Date().toISOString();
+  if (!fresh.length) { log('Breaking news: no new headlines.'); await writeJSON(NEWS_FILE, news); return; }
+  const pool = fresh.slice(0, 400);
+  const ours = [...news.stories].sort((a, b) => (b.last_updated || '').localeCompare(a.last_updated || '')).slice(0, 120)
+    .map((x) => `- ${x.headline || x.claim}`).join('\n');
+  const input = await callClaude({
+    model: MODEL, max_tokens: 600,
+    system: `You are the night editor of Scout, a news app for readers in the UK, the US and the Gulf. The morning edition is out. From the headlines of the last ${BREAKING_HOURS} hours, pick only really big breaking news that the morning edition does not have: a war or major attack, a head of state or government news of global weight, a market shock or central bank surprise, a giant deal or bankruptcy, a major disaster, or a world-changing tech event. Most mornings there is none: then pick nothing. Never pick an update of a story we already have, opinion, features, sport, celebrity or local news. At most ${BREAKING_MAX}. Call record_breaking once.`,
+    tools: [BREAKING_TOOL], tool_choice: { type: 'tool', name: 'record_breaking' },
+    messages: [{ role: 'user', content: `Stories we already have:\n${ours}\n\nNew headlines (number | section | outlet | headline):\n${pool.map((a, i) => `${i} | ${a.section} | ${a.source} | ${a.title}`).join('\n')}` }],
+  }, apiKey);
+  const picks = (input.picks || []).filter((p) => pool[p.i]).slice(0, BREAKING_MAX);
+  const done = pool.map((a) => a.link);   // every headline looked at counts as seen, so the next run doesn't redo them
+  if (!picks.length) {
+    log(`Breaking news: ${pool.length} headlines checked, nothing big enough.`);
+  } else {
+    log(`Breaking news: ${picks.map((p) => `"${pool[p.i].title.slice(0, 70)}" (${p.why})`).join('; ')}`);
+    const arts = picks.map((p) => pool[p.i]);
+    await readArticles(arts);
+    const analyses = await analyseBatch(arts, [], apiKey);
+    const r = mergeBatch(news.stories, arts, analyses);
+    const ids = [...new Set([...r.storyOf.values()])];
+    const byId = new Map(news.stories.map((x) => [x.id, x]));
+    // on the front page, straight after the lead story
+    const ed = briefing.editions?.[0];
+    if (ed && ids.length) {
+      const add = ids.map((id) => byId.get(id)).filter(Boolean).filter((x) => !(ed.top_stories || []).some((t) => t.story_id === x.id))
+        .map((x) => ({ story_id: x.id, title: x.headline || x.claim, summary: x.claim || '' }));
+      ed.top_stories = [...(ed.top_stories || []).slice(0, 1), ...add, ...(ed.top_stories || []).slice(1)];
+    }
+    log(`Breaking news: ${r.added} new, ${r.merged} added to stories we had.`);
+    leadPictures(briefing, news.stories);
+    // the new stories and the changed front page in Arabic (only what changed is translated)
+    try { await arabicEdition(news, briefing, apiKey, 10); } catch (e) { if (e.fatal) throw e; log(`Arabic failed: ${e.message}`); }
+    briefing.updated = new Date().toISOString();
+    news.updated = briefing.updated;
+  }
+  await writeJSON(SEEN_FILE, [...done, ...seen].slice(0, MAX_SEEN));
+  await writeJSON(NEWS_FILE, news);
+  await writeJSON(BRIEFING_FILE, briefing);
+  if (picks.length) log(await publishFile('news.json', news) && await publishFile('briefing.json', briefing) ? 'Breaking news published.' : 'Breaking news not published.');
+  const cost = ((aiTokens.in - t0.in) * 0.10 + (aiTokens.out - t0.out) * 0.50 + ((aiTokens.batchIn - t0.batchIn) * 0.10 + (aiTokens.batchOut - t0.batchOut) * 0.50) / 2) / 1e6;
+  log(`Breaking news check cost about $${cost.toFixed(3)}.`);
+}
+
 export async function main() {
   const apiKey = process.env.ANTHROPIC_API_KEY;
   if (!apiKey) {
@@ -2480,6 +2552,10 @@ export async function main() {
     await writeJSON(NEWS_FILE, news);
     await writeJSON(BRIEFING_FILE, briefing);
     log(await publishFile('news.json', news) && await publishFile('briefing.json', briefing) ? 'Arabic published.' : 'Arabic not published.');
+    return;
+  }
+  if (MODE === 'breaking') {   // a quick look for big news since the morning run (see breakingNews)
+    await breakingNews(news, briefing, feeds, seen, apiKey);
     return;
   }
   if (MODE === 'editor') {   // the editor-in-chief again on today's stories: new front page and briefings (no new news)

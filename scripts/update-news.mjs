@@ -1164,7 +1164,7 @@ export function deskCandidates(pool) {
 // ("headline", "key_points.2", "highlights.1.text") to its Arabic text, plus `src`, a fingerprint of the
 // English it was made from. When the English changes (a developing story rewritten), it is made again.
 // The app shows the Arabic when the reader has chosen Arabic, and the English for anything missing.
-const AR_STORY = ['headline', 'claim', 'summary', 'key_points.*', 'market_take'];
+const AR_STORY = ['headline', 'claim', 'summary', 'key_points.*', 'market_take', 'stocks.*.reason'];
 const AR_SECTION = ['title', 'notification', 'summary', 'highlights.*.label', 'highlights.*.text', 'points.*.text', 'movers.*.note'];
 const AR_EDITION = ['title', 'notification', 'intro', 'top_stories.*.title', 'top_stories.*.summary', 'rumour_watch.*.note', 'in_brief.*.line', 'stocks_to_watch.*.note'];
 // The Arabic edition translates the summaries the run has already written (never the news sites again):
@@ -1214,6 +1214,18 @@ const AR_TOOL = {
 };
 
 /** Translates [{id, fields}] into Arabic, a few per request; returns Map id -> {path: arabic}. */
+/** Arabic that reads badly: a word begun in Arabic letters and finished in Latin ones ("سportswear",
+ *  "روسia"), or a long text left mostly in English. A one-letter prefix on a Latin name is normal
+ *  Arabic (وiOS، بGTA). Such a text counts as not translated and is asked for again. */
+export function badArabic(t) {
+  if (typeof t !== 'string') return true;
+  for (const m of t.matchAll(/([\u0600-\u06FF]+)([A-Za-z])/g)) {
+    if (!/^(?:[وبلفك]|ال|وال|بال|لل|فال|كال)ـ?$/.test(m[1])) return true;
+  }
+  const latin = (t.match(/[A-Za-z]/g) || []).length, arabic = (t.match(/[\u0600-\u06FF]/g) || []).length;
+  return t.length > 40 && latin > arabic;
+}
+
 async function toArabic(jobs, apiKey) {
   // Arabic takes about three times the tokens of English, so each request carries about 2,500
   // characters of English: long briefings are cut into pieces and put back together afterwards.
@@ -1243,7 +1255,7 @@ async function toArabic(jobs, apiKey) {
     try {
       const input = await callClaude({
         model: MODEL, max_tokens: 16000,
-        system: 'You translate a news app into Modern Standard Arabic, as a professional Arab newsroom (Asharq Al-Awsat, Al Jazeera, BBC Arabic) would write it: natural, concise, neutral. Keep the meaning, numbers and dates exactly. Write well-known names the way Arabic media do (ترامب، أبل، إنفيديا); keep stock tickers, currency codes and product names in Latin letters (AAPL, NVDA, USD, iPhone). Headlines stay short. For every item, give back its id and the Arabic of each text in en, in the same order and the same number of entries. Call record_arabic once.',
+        system: 'You translate a news app into Modern Standard Arabic, as a professional Arab newsroom (Asharq Al-Awsat, Al Jazeera, BBC Arabic) would write it: natural, concise, neutral. Keep the meaning, numbers and dates exactly. Write well-known names the way Arabic media do (ترامب، أبل، إنفيديا); keep stock tickers, currency codes and product names in Latin letters (AAPL, NVDA, USD, iPhone). Write every word wholly in one alphabet: a name is either fully in Arabic letters (كولومبيا سبورتسوير) or fully in Latin (Columbia Sportswear), never begun in one and finished in the other. Translate every sentence; leave no English sentence. Headlines stay short. For every item, give back its id and the Arabic of each text in en, in the same order and the same number of entries. Call record_arabic once.',
         tools: [AR_TOOL], tool_choice: { type: 'tool', name: 'record_arabic' },
         messages: [{ role: 'user', content: JSON.stringify(batch.map((p) => ({ id: p.id, en: Object.values(p.fields) }))) }],
       }, apiKey);
@@ -1257,7 +1269,7 @@ async function toArabic(jobs, apiKey) {
         const keys = Object.keys(p.fields);
         if (list.length !== keys.length) continue;   // out of step: no way to tell which text is which
         const ar = { ...(got.get(p.id) || {}) };
-        keys.forEach((k, i) => { if (typeof list[i] === 'string' && list[i].trim()) ar[k] = list[i].trim(); });
+        keys.forEach((k, i) => { if (typeof list[i] === 'string' && list[i].trim() && !badArabic(list[i])) ar[k] = list[i].trim(); });
         got.set(p.id, ar);
       }
     } catch (e) { if (e.fatal) throw e; failed++; log(`Arabic: ${e.message}`); }
@@ -1285,7 +1297,7 @@ async function toArabic(jobs, apiKey) {
 }
 
 /** Translated already: for this very text, with nothing left out. */
-const arDone = (ar, src, fields) => ar?.src === src && Object.keys(fields).every((k) => ar[k]);
+const arDone = (ar, src, fields) => ar?.src === src && Object.keys(fields).every((k) => ar[k] && !badArabic(ar[k]));
 
 /** Arabic copies of the stories (most important and newest first, AR_PER_RUN a run) and of every briefing. */
 export async function arabicEdition(news, briefing, apiKey, max = AR_PER_RUN) {

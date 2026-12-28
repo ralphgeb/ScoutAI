@@ -89,7 +89,7 @@ const SUMMARY_TOOL = {
     headline: { type: 'string', description: 'What is happening with the company, as a short headline, max 70 characters.' },
     summary: { type: 'string', description: '2-4 sentences: what is going on with the company and its shares right now, based only on the stories and price moves given. If there are no stories or headlines, say there is no major news right now and describe the price move. Never invent news.' },
     sentiment: { type: 'string', enum: ['positive', 'negative', 'mixed', 'neutral'] },
-    headline_ar: { type: 'string', description: 'The headline in Modern Standard Arabic, as Arab financial media would write it (tickers and product names stay in Latin letters).' },
+    headline_ar: { type: 'string', description: 'The headline in Modern Standard Arabic, as Arab financial media would write it (tickers and product names stay in Latin letters; every word wholly in one alphabet).' },
     summary_ar: { type: 'string', description: 'The summary in Modern Standard Arabic, same meaning and numbers.' }
   }, required: ['symbol', 'headline', 'summary', 'sentiment', 'headline_ar', 'summary_ar'] } } }, required: ['items'] }
 };
@@ -159,7 +159,7 @@ export async function arabicHeadlines(data, prev, ai) {
     try {
       const x = await ai({
         max_tokens: 8000,
-        system: 'You translate financial news headlines into Modern Standard Arabic, as Arab financial media (Asharq Business, Al Arabiya Business) would write them: short, natural, neutral. Keep numbers exactly. Company and product names, stock tickers and currency codes stay in Latin letters (Nvidia, AAPL, iPhone, USD). Give one Arabic headline per headline, in the same order. Call record_arabic_titles once.',
+        system: 'You translate financial news headlines into Modern Standard Arabic, as Arab financial media (Asharq Business, Al Arabiya Business) would write them: short, natural, neutral. Keep numbers exactly. Company and product names, stock tickers and currency codes stay in Latin letters (Nvidia, AAPL, iPhone, USD). Write every word wholly in one alphabet, never begun in Arabic letters and finished in Latin. Give one Arabic headline per headline, in the same order. Call record_arabic_titles once.',
         tools: [TITLES_TOOL], tool_choice: { type: 'tool', name: 'record_arabic_titles' },
         messages: [{ role: 'user', content: JSON.stringify(part) }]
       });

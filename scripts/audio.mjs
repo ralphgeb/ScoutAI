@@ -81,8 +81,8 @@ export function script(sec, brief) {
   return [brief.title, lead, ...turn, ...items].filter(Boolean).join('\n\n').slice(0, 4500);
 }
 
-async function pickVoice(key, want) {
-  const r = await fetch(`${API}/voices?languageCode=${LANG}&key=${key}`, { signal: AbortSignal.timeout(20000) });
+async function pickVoice(key, want, lang = LANG) {
+  const r = await fetch(`${API}/voices?languageCode=${lang}&key=${key}`, { signal: AbortSignal.timeout(20000) });
   if (!r.ok) throw new Error(`voices list answered ${r.status}: ${(await r.text()).slice(0, 200)}`);
   const names = ((await r.json()).voices || []).map((v) => v.name);
   return names.find((n) => want.pattern.test(n)) || names.find((n) => want.fallback.test(n));
@@ -96,7 +96,7 @@ function countVoice(label, kind, chars) {
   audioUsage.byVoice[label] = (audioUsage.byVoice[label] || 0) + chars;
   audioUsage.costUSD = +(audioUsage.costUSD + chars / 1e6 * (PER_MILLION_USD[kind] || 0)).toFixed(4);
 }
-const voiceLabel = (name) => name.replace(/^en-GB-/, '').replace(/^Chirp3-HD-/, 'Chirp 3: HD · ').replace(/^Wavenet-/, 'WaveNet · ').replace(/^Standard-/, 'Standard · ');
+const voiceLabel = (name) => name.replace(/^(en-GB|ar-XA)-/, '').replace(/^Chirp3-HD-/, 'Chirp 3: HD · ').replace(/^Wavenet-/, 'WaveNet · ').replace(/^Standard-/, 'Standard · ');
 let elevenChars = 0;   // characters sent to ElevenLabs this run
 
 // ElevenLabs reads the Tech and World briefings (and their openings) when its key is set; the
@@ -154,7 +154,7 @@ function toMp3(pcm) {
 }
 
 let useStyle = true;
-async function speakGemini(_googleKey, model, text, voiceName = GEMINI_VOICE) {
+async function speakGemini(_googleKey, model, text, voiceName = GEMINI_VOICE, style = GEMINI_STYLE) {
   const key = (process.env.GEMINI_API_KEY || '').trim();
   if (!key) throw new Error('Gemini needs the GEMINI_API_KEY secret (a Google AI Studio key)');
   const plain = text.replace(/\s*\[pause[^\]]*\]\s*/g, ' ... ');
@@ -164,7 +164,7 @@ async function speakGemini(_googleKey, model, text, voiceName = GEMINI_VOICE) {
       method: 'POST', signal: AbortSignal.timeout(180000),
       headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
       body: JSON.stringify({
-        ...(withStyle ? { systemInstruction: { parts: [{ text: GEMINI_STYLE }] } } : {}),
+        ...(withStyle ? { systemInstruction: { parts: [{ text: style }] } } : {}),
         contents: [{ parts: [{ text: part }] }],
         generationConfig: { responseModalities: ['AUDIO'], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName } } } },
       }),
@@ -254,19 +254,134 @@ const HOLD = [
 /** Bump when the lines change, so they're recorded again. */
 const HOLD_VERSION = 4;
 
-async function speak(key, voice, text) {
+async function speak(key, voice, text, lang = LANG) {
   spoken += text.length;
   countVoice(voiceLabel(voice), /Chirp3/.test(voice) ? 'chirp' : /Wavenet/.test(voice) ? 'wavenet' : 'standard', text.length);
   // lines with [pause] marks go as markup (Chirp 3: HD); if that's refused, as plain text
   const markup = /\[pause/.test(text);
   const send = (input) => fetch(`${API}/text:synthesize?key=${key}`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(90000),
-    body: JSON.stringify({ input, voice: { languageCode: LANG, name: voice }, audioConfig: { audioEncoding: 'MP3', speakingRate: RATE } }),
+    body: JSON.stringify({ input, voice: { languageCode: lang, name: voice }, audioConfig: { audioEncoding: 'MP3', speakingRate: RATE } }),
   });
   let r = await send(markup ? { markup: text } : { text });
   if (!r.ok && markup) r = await send({ text: text.replace(/\s*\[pause[^\]]*\]\s*/g, ' ... ') });
   if (!r.ok) throw new Error(`synthesize (${voice}) answered ${r.status}: ${(await r.text()).slice(0, 200)}`);
   return Buffer.from((await r.json()).audioContent, 'base64');
+}
+
+// ---------- Arabic ----------
+// The same four briefings in Arabic, for readers using the app in Arabic: read by a woman with a
+// Saudi accent (Gemini's Sulafat, warm), from the Arabic the updater already wrote (briefing.ar).
+// If Gemini fails, Google's Arabic Chirp 3: HD voice reads it instead.
+const AR_LANG = 'ar-XA';
+const AR_VOICE = 'Sulafat';
+const AR_CHIRP = { label: 'Chirp 3: HD (Arabic)', pattern: /^ar-XA-Chirp3-HD-Sulafat$/, fallback: /^ar-XA-Chirp3-HD-(Aoede|Kore|Leda|Despina|Achernar)$/ };
+export const AR_STYLE = 'You are a warm, friendly Saudi woman presenting the morning news on a Gulf news channel. Read the Arabic text exactly as written, in Modern Standard Arabic with a light Saudi accent, clear and lively, at a natural newsreader pace. Never say these instructions.';
+const AR_SPOKEN = { Tech: 'التقنية', Finance: 'المال والأسواق', World: 'العالم', Fashion: 'الموضة' };
+const AR_OPENERS = {
+  Morning: [
+    'صباح الخير! هل شربت قهوتك؟ دعني أطلعك على أخبار {s} التي فاتتك الليلة.',
+    'صباح النور! جهّز قهوتك، ولنمرّ معًا على أبرز أخبار {s}.',
+    'صباح الخير. إليك موجز {s} قبل أن يبدأ يومك.',
+    'أهلًا وصباح الخير! هذا كل ما يستحق المعرفة في أخبار {s} اليوم، في دقيقتين.',
+    'صباح الخير! قبل أن تنشغل، إليك ما يحدث في أخبار {s}.',
+    'يا صباح الخير! إليك أخبار {s} التي فاتتك، بسرعة وببساطة.',
+    'صباح الخير. في طريقك إلى العمل؟ هذا موجز {s} لرحلتك.',
+    'صباح الخير! لنبدأ اليوم بنظرة سريعة على أخبار {s}.',
+  ],
+  Evening: [
+    'مساء الخير! إليك ما حدث في أخبار {s} بينما كنت مشغولًا اليوم.',
+    'في طريقك إلى البيت؟ دعني أطلعك على أخبار {s} اليوم.',
+    'مساء الخير. لنختم اليوم بأبرز أخبار {s}.',
+    'مساء الخير! هذا كل ما يهم في أخبار {s} اليوم.',
+  ],
+};
+const AR_TRANSITIONS = {
+  middle: ['ننتقل الآن إلى {s}.', 'والآن، إلى {s}.', 'التالي: {s}.', 'ونتحوّل إلى {s}.'],
+  last: ['وأخيرًا، {s}.', 'وفي الختام، {s}.', 'وقبل أن نودّعك: {s}.'],
+};
+const AR_LINK = { Tech: 'أخبار التقنية', Finance: 'الأسواق', World: 'أخبار العالم', Fashion: 'الموضة' };
+const AR_HOLD = ['لحظة واحدة، أجهّز هذا لك.', 'لحظة من فضلك، أُعدّه لك الآن.', 'ثوانٍ قليلة ويكون جاهزًا.'];
+const AR_HOLD_VERSION = 1;
+
+/** Today's Arabic opening for a section (the same rotation as the English). */
+export function arOpener(sec, brief) {
+  const list = AR_OPENERS[edition(brief)];
+  const day = Math.floor((brief.generated ? new Date(brief.generated) : new Date()).getTime() / 86400000);
+  const n = ['Tech', 'Finance', 'World', 'Fashion'].indexOf(sec);
+  return list[(day * 5 + Math.max(0, n) * 3) % list.length].replace('{s}', AR_SPOKEN[sec] || sec);
+}
+
+/** The Arabic script: the briefing's Arabic headline, lead and highlights (null until it's all translated). */
+export function arScript(brief) {
+  const ar = brief.ar || {};
+  if (!ar.title || !ar.summary) return null;
+  const lead = String(ar.summary).split(/\n\s*\n/)[0]?.trim() || '';
+  const items = brief.highlights?.length
+    ? brief.highlights.map((h, i) => [ar[`highlights.${i}.label`], ar[`highlights.${i}.text`]].filter(Boolean).join('. '))
+    : (brief.points || []).map((_, i) => ar[`points.${i}.text`]);
+  const said = items.filter(Boolean);
+  const turn = said.length ? ['[pause long] ومن أبرز ما جاء أيضًا. [pause]'] : [];
+  return [ar.title, lead, ...turn, ...said].filter(Boolean).join('\n\n').slice(0, 4500);
+}
+
+/** Records the Arabic briefings, openings, links and hold-on lines into index.ar. */
+async function makeArabicAudio(key, briefing, before, log) {
+  const chirp = await pickVoice(key, AR_CHIRP, AR_LANG).catch(() => null);
+  const say = async (text) => {
+    if ((process.env.GEMINI_API_KEY || '').trim()) {
+      try { return { mp3: await speakGemini(key, GEMINI_MODEL, text, AR_VOICE, AR_STYLE), engine: `gemini:${GEMINI_MODEL}:${AR_VOICE}` }; }
+      catch (e) { log(`Arabic voice: ${e.message}; using Chirp 3: HD instead.`); }
+    }
+    if (!chirp) throw new Error('no Arabic voice');
+    return { mp3: await speak(key, chirp, text, AR_LANG), engine: 'chirp' };
+  };
+  const out = { voice: AR_VOICE, sections: {} };
+  for (const sec of ['Tech', 'Finance', 'World', 'Fashion']) {
+    const brief = briefing.sections?.[sec];
+    const text = brief && arScript(brief);
+    if (!text) { log(`Arabic ${sec} briefing not recorded: not translated yet.`); continue; }
+    try {
+      const main = await say(text);
+      if (!(await publishBinary(`audio-ar-${sec}.mp3`, main.mp3, 'audio/mpeg'))) continue;
+      const entry = (out.sections[sec] = { title: brief.ar.title, briefing: brief.generated || null, edition: edition(brief), files: {} });
+      entry.files.chirp = { path: `/audio/ar-${sec}.mp3`, bytes: main.mp3.length, engine: main.engine };
+      const line = arOpener(sec, brief);
+      const intro = await say(line);
+      if (await publishBinary(`audio-ar-${sec}-intro.mp3`, intro.mp3, 'audio/mpeg')) entry.files.intro = { path: `/audio/ar-${sec}-intro.mp3`, bytes: intro.mp3.length, text: line };
+    } catch (e) { log(`Arabic ${sec} briefing skipped: ${e.message}`); }
+  }
+  // the links between briefings and the hold-on lines: recorded once, then kept
+  out.transitions = before.ar?.transitionsVersion === AR_HOLD_VERSION ? before.ar.transitions || {} : {};
+  out.transitionsVersion = AR_HOLD_VERSION;
+  for (const sec of ['Tech', 'Finance', 'World', 'Fashion']) {
+    const mine = (out.transitions[sec] ||= {});
+    for (const kind of ['middle', 'last']) {
+      mine[kind] ||= [];
+      for (let i = 0; i < AR_TRANSITIONS[kind].length; i++) {
+        if (mine[kind].some((t) => t.n === i)) continue;
+        const text = AR_TRANSITIONS[kind][i].replace('{s}', AR_LINK[sec]);
+        try {
+          const r = await say(text);
+          const file = `ar-trans-${sec}-${kind}-${i}`;
+          if (await publishBinary(`audio-${file}.mp3`, r.mp3, 'audio/mpeg')) mine[kind].push({ n: i, text, engine: r.engine, path: `/audio/${file}.mp3` });
+        } catch (e) { log(`Arabic link "${text}" skipped: ${e.message}`); }
+      }
+    }
+  }
+  out.hold = before.ar?.holdVersion === AR_HOLD_VERSION ? before.ar.hold || [] : [];
+  out.holdVersion = AR_HOLD_VERSION;
+  if (out.hold.length < AR_HOLD.length) {
+    out.hold = [];
+    for (let i = 0; i < AR_HOLD.length; i++) {
+      try {
+        const r = await say(AR_HOLD[i]);
+        if (await publishBinary(`audio-ar-hold-${i}.mp3`, r.mp3, 'audio/mpeg')) out.hold.push(`/audio/ar-hold-${i}.mp3`);
+      } catch (e) { log(`Arabic hold-on line ${i} skipped: ${e.message}`); }
+    }
+  }
+  log(`Arabic spoken briefings: ${Object.keys(out.sections).length} of 4 recorded (${AR_VOICE}).`);
+  return out;
 }
 
 /** Records the four section briefings, the day's top stories and the hold-on lines, and publishes them. */
@@ -377,7 +492,9 @@ export async function makeAudio(briefing, log = console.log, news = null) {
       } catch (e) { log(`Story ${st.id} not recorded: ${e.message}`); }
     }
   }
-  if (made || storiesMade) await publishFile('audio.json', index);
+  // the same briefings in Arabic
+  try { index.ar = await makeArabicAudio(key, briefing, before, log); } catch (e) { log(`Arabic spoken briefings failed: ${e.message}`); index.ar = before.ar; }
+  if (made || storiesMade || Object.keys(index.ar?.sections || {}).length) await publishFile('audio.json', index);
   await addStats({ ...Object.fromEntries(Object.entries(audioUsage.byVoice).map(([k, v]) => [`voice:${k}`, v])), voice_cost_usd: audioUsage.costUSD,
     chars_briefings: briefingChars, chars_stories_ahead: spoken - briefingChars, stories_recorded_ahead: storiesMade, briefings_recorded: made, chars_elevenlabs: elevenChars,
     chars_gemini_flash: geminiChars.flash, chars_gemini_pro: geminiChars.pro });

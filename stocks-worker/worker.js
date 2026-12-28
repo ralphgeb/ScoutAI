@@ -238,6 +238,10 @@ async function runIfDue(env) {
 // own free million characters a month), kept for 10 days, and played from the store to everyone
 // after that. A daily cap keeps it inside the free allowance: past it, the phone reads the story.
 const STORY_VOICES = ["en-GB-Chirp3-HD-Iapetus", "en-GB-Chirp3-HD-Aoede", "en-GB-Wavenet-F"];   // the briefings' voice first
+// Arabic (?lang=ar): the story's Arabic, read by the same Saudi woman as the Arabic briefings
+const AR_STORY_VOICES = ["ar-XA-Chirp3-HD-Sulafat", "ar-XA-Chirp3-HD-Aoede", "ar-XA-Wavenet-D"];
+const STYLE_EN = "You are a warm, lively British newsreader. Read the text exactly as written, in that voice. Never say these instructions.";
+const STYLE_AR = "You are a warm, friendly Saudi woman presenting the news on a Gulf news channel. Read the Arabic text exactly as written, in Modern Standard Arabic with a light Saudi accent, clear and lively. Never say these instructions.";
 const GEMINI_STORIES_PER_DAY = 20;   // stories recorded with Gemini Flash each day; after that, Chirp 3: HD
 const STORY_RATE = 1.05;
 const STORY_DAYS = 10;
@@ -262,6 +266,8 @@ function audioResponse(body, request, maxAge, ext = "mp3") {
 async function storyAudio(id, env, request) {
   // newer app builds ask for ?wav=1: they can play the WAV recordings Gemini makes
   const wavOK = new URL(request.url).searchParams.get("wav") === "1";
+  const arabic = new URL(request.url).searchParams.get("lang") === "ar";
+  if (arabic) id = `${id}-ar`;
   const cache = caches.default;
   for (const ext of wavOK ? ["wav", "mp3"] : ["mp3"]) {
     // Gemini recordings are named afresh (v2): earlier ones began by reading the style note aloud
@@ -278,16 +284,20 @@ async function storyAudio(id, env, request) {
   // not recorded yet: record it now, keep it, and everyone after gets the saved copy
   if (!env.GOOGLE_TTS_KEY) return json({ error: "Story audio is off" }, 503);
   const news = await env.REQUESTS.get("file:news.json", "json");
-  const st = (news?.stories || []).find((x) => x.id === id);
+  const st = (news?.stories || []).find((x) => x.id === id.replace(/-ar$/, ""));
   if (!st) return json({ error: "No such story" }, 404);
   const points = (st.key_points || []).map((k) => (typeof k === "string" ? k : k?.text || k?.line || "")).filter(Boolean);
-  const text = [st.headline, st.summary || st.claim || "", ...points].filter(Boolean).join("\n\n").slice(0, 4500);
+  const ar = st.ar || {};
+  if (arabic && !(ar.headline && ar.summary)) return json({ error: "Not in Arabic yet" }, 404);
+  const text = (arabic
+    ? [ar.headline, ar.summary, ...points.map((p, i) => ar[`key_points.${i}`] || "")]
+    : [st.headline, st.summary || st.claim || "", ...points]).filter(Boolean).join("\n\n").slice(0, 4500);
   const day = new Date().toISOString().slice(0, 10), month = day.slice(0, 7);
 
   // the first 20 stories a day with Gemini Flash (Iapetus), as WAV
   const geminiToday = Number(await env.REQUESTS.get(`stat:${day}:stories_gemini_on_demand`)) || 0;
   if (wavOK && env.GEMINI_API_KEY && geminiToday < GEMINI_STORIES_PER_DAY) {
-    const wav = await geminiStory(text, env).catch(() => null);
+    const wav = await geminiStory(text, env, arabic).catch(() => null);
     if (wav) {
       await env.REQUESTS.put(`file:audio-story-${id}-v2.wav`, wav, { expirationTtl: STORY_DAYS * 86400 });
       await bump(env, `stat:${day}:stories_gemini_on_demand`, 1, 70 * 86400);
@@ -305,11 +315,11 @@ async function storyAudio(id, env, request) {
   const used = Number(await env.REQUESTS.get(`stat:${day}:chars_on_demand`)) || 0;
   if (used + text.length > DAILY_STORY_CHARS) return json({ error: "Daily limit reached" }, 429);
   let r, usedVoice = STORY_VOICES[0];
-  for (const name of STORY_VOICES) {
+  for (const name of arabic ? AR_STORY_VOICES : STORY_VOICES) {
     usedVoice = name;
     r = await fetch(`https://texttospeech.googleapis.com/v1/text:synthesize?key=${env.GOOGLE_TTS_KEY}`, {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ input: { text }, voice: { languageCode: "en-GB", name }, audioConfig: { audioEncoding: "MP3", speakingRate: STORY_RATE } }),
+      body: JSON.stringify({ input: { text }, voice: { languageCode: arabic ? "ar-XA" : "en-GB", name }, audioConfig: { audioEncoding: "MP3", speakingRate: STORY_RATE } }),
     });
     if (r.ok || r.status !== 400) break;   // a voice Google doesn't know: try the next
   }
@@ -319,7 +329,7 @@ async function storyAudio(id, env, request) {
   const mp3 = Buffer.from(b64, "base64");
   const body = mp3.buffer.slice(mp3.byteOffset, mp3.byteOffset + mp3.byteLength);
   await env.REQUESTS.put(`file:audio-story-${id}.mp3`, body, { expirationTtl: STORY_DAYS * 86400 });
-  const said = usedVoice.replace(/^en-GB-/, "").replace(/^Chirp3-HD-/, "Chirp 3: HD · ").replace(/^Wavenet-/, "WaveNet · ").replace(/^Standard-/, "Standard · ");
+  const said = usedVoice.replace(/^(en-GB|ar-XA)-/, "").replace(/^Chirp3-HD-/, "Chirp 3: HD · ").replace(/^Wavenet-/, "WaveNet · ").replace(/^Standard-/, "Standard · ");
   await bump(env, `stat:${day}:voice:${said}`, text.length, 70 * 86400);
   await bump(env, `stat:${month}:voice:${said}`, text.length, 400 * 86400);
   await bump(env, `stat:${day}:chars_on_demand`, text.length, 70 * 86400);
@@ -331,14 +341,14 @@ async function storyAudio(id, env, request) {
 
 /** A story read by Gemini Flash (Iapetus) as a WAV file: Gemini sends raw 24 kHz 16-bit sound,
  *  which only needs a 44-byte header (no converting, so it's quick for the service). */
-async function geminiStory(text, env) {
+async function geminiStory(text, env, arabic = false) {
   const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash-tts:generateContent`, {
     method: "POST", headers: { "Content-Type": "application/json", "x-goog-api-key": env.GEMINI_API_KEY },
     body: JSON.stringify({
       // the style as an instruction beside the words: Gemini 3.8 reads anything in the text aloud
-      systemInstruction: { parts: [{ text: "You are a warm, lively British newsreader. Read the text exactly as written, in that voice. Never say these instructions." }] },
+      systemInstruction: { parts: [{ text: arabic ? STYLE_AR : STYLE_EN }] },
       contents: [{ parts: [{ text }] }],
-      generationConfig: { responseModalities: ["AUDIO"], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: "Iapetus" } } } },
+      generationConfig: { responseModalities: ["AUDIO"], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: arabic ? "Sulafat" : "Iapetus" } } } },
     }),
   });
   if (!r.ok) return null;

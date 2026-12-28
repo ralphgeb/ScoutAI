@@ -1277,7 +1277,8 @@ async function toArabic(jobs, apiKey) {
     } catch (e) { if (e.fatal) throw e; failed++; log(`Arabic: ${e.message}`); }
   };
   // translation needs no batch queue: many requests at once keeps a big catch-up to minutes
-  const AR_PARALLEL = Number(process.env.AR_PARALLEL || 12);
+  // through the batch queue (the daily run) every request goes in one batch, so it takes minutes, not an hour
+  const AR_PARALLEL = Number(process.env.AR_PARALLEL || (USE_BATCH ? 10000 : 12));
   await runParallel(batches, AR_PARALLEL, (b) => send(b));
   // anything that came back incomplete gets one more try, one piece per request
   // (each missing text on its own, so a long text split into paragraphs can't put the list out of step)
@@ -1329,7 +1330,7 @@ export async function arabicEdition(news, briefing, apiKey, max = AR_PER_RUN) {
   for (const x of briefs) { const ar = byFp.get(x.src); if (ar && ar !== x.o.ar) { x.o.ar = ar; nb++; } }
   const missing = news.stories.filter((s) => !s.ar).length;
   const partial = [...done.values(), ...bdone.values()].filter((r) => !r.complete).length;
-  const cost = ((aiTokens.in - t0.in) * 0.10 + (aiTokens.out - t0.out) * 0.50) / 1e6;
+  const cost = ((aiTokens.in - t0.in) * 0.10 + (aiTokens.out - t0.out) * 0.50 + ((aiTokens.batchIn - t0.batchIn) * 0.10 + (aiTokens.batchOut - t0.batchOut) * 0.50) / 2) / 1e6;
   log(`Arabic: ${done.size} of ${need.length} stories and ${bdone.size} briefings translated${partial ? ` (${partial} with a text or two missing, tried again next run)` : ''}${missing ? `; ${missing} stories still in English only` : ''}; about $${cost.toFixed(3)}.`);
 }
 
@@ -1813,8 +1814,14 @@ function shouldMakeBriefing(briefing) {
   if (mode === 'no' || mode === 'false') return false;
   if (process.env.GITHUB_EVENT_NAME === 'schedule') return true;
   const last = briefing.editions?.[0];
-  // On a manual refresh: make one if there is none yet, or the latest is old.
-  return !last || Date.now() - new Date(last.generated).getTime() > 8 * 3600e3;
+  if (!last) return true;
+  // The morning run (from 6:00 Riyadh, 3:00 UTC) always writes the day's Morning briefing, even when
+  // a manual run made one late the evening before.
+  const now = new Date();
+  const morning = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), 3);
+  if (now.getTime() >= morning && now.getUTCHours() < 12 && new Date(last.generated).getTime() < morning) return true;
+  // On a manual refresh: make one if the latest is old.
+  return Date.now() - new Date(last.generated).getTime() > 8 * 3600e3;
 }
 
 // ---------- Upgrade older stories ----------

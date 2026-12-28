@@ -41,6 +41,7 @@ on:
 
 permissions:
   contents: write
+  actions: read   # the check looks for an update already running
 
 jobs:
   check:
@@ -60,10 +61,21 @@ jobs:
           sparse-checkout-cone-mode: false
       - name: What's due?
         id: gate
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           # GitHub's own schedule is unreliable (often only a few runs a day), so the Scout service's
           # 10-minute timer also starts this with mode "auto": both just check what's due.
           if [ "${{ github.event_name }}" = "schedule" ] || [ "${{ github.event.inputs.mode }}" = "auto" ]; then
+            # an update already running (the long morning one) covers this check: don't queue behind it,
+            # where the next check would cancel this one anyway
+            busy=$(gh api "repos/${{ github.repository }}/actions/workflows/update-news.yml/runs?status=in_progress&per_page=20" \
+              --jq '[.workflow_runs[] | select(.id != ${{ github.run_id }})] | length' 2>/dev/null || echo 0)
+            if [ "${busy:-0}" -gt 0 ]; then
+              echo "An update is already running; nothing to do."
+              echo "go=false" >> "$GITHUB_OUTPUT"; echo "mode=none" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
             node scripts/due.mjs
           else
             echo "go=true" >> "$GITHUB_OUTPUT"; echo "mode=${{ github.event.inputs.mode || 'full' }}" >> "$GITHUB_OUTPUT"

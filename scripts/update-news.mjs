@@ -1217,10 +1217,11 @@ const AR_TOOL = {
 /** Arabic that reads badly: a word begun in Arabic letters and finished in Latin ones ("سportswear",
  *  "روسia"), or a long text left mostly in English. A one-letter prefix on a Latin name is normal
  *  Arabic (وiOS، بGTA). Such a text counts as not translated and is asked for again. */
-export function badArabic(t) {
+export function badArabic(t, allowed = 0) {
   if (typeof t !== 'string') return true;
+  let odd = 0;
   for (const m of t.matchAll(/([\u0600-\u06FF]+)([A-Za-z])/g)) {
-    if (!/^(?:[وبلفك]|ال|وال|بال|لل|فال|كال)ـ?$/.test(m[1])) return true;
+    if (!/^(?:[وبلفك]|ال|وال|بال|لل|فال|كال)ـ?$/.test(m[1]) && ++odd > allowed) return true;
   }
   const latin = (t.match(/[A-Za-z]/g) || []).length, arabic = (t.match(/[\u0600-\u06FF]/g) || []).length;
   return t.length > 40 && latin > arabic;
@@ -1251,7 +1252,8 @@ async function toArabic(jobs, apiKey) {
   let failed = 0;
   // the answer sometimes comes back as JSON inside a string; take it either way
   const obj = (v) => { if (typeof v !== 'string') return v; try { return JSON.parse(v); } catch { return null; } };
-  const send = async (batch) => {
+  // the first try must be clean; the retry may keep a long text with a word or two written oddly
+  const send = async (batch, allowed = 0) => {
     try {
       const input = await callClaude({
         model: MODEL, max_tokens: 16000,
@@ -1269,20 +1271,20 @@ async function toArabic(jobs, apiKey) {
         const keys = Object.keys(p.fields);
         if (list.length !== keys.length) continue;   // out of step: no way to tell which text is which
         const ar = { ...(got.get(p.id) || {}) };
-        keys.forEach((k, i) => { if (typeof list[i] === 'string' && list[i].trim() && !badArabic(list[i])) ar[k] = list[i].trim(); });
+        keys.forEach((k, i) => { if (typeof list[i] === 'string' && list[i].trim() && !badArabic(list[i], allowed)) ar[k] = list[i].trim(); });
         got.set(p.id, ar);
       }
     } catch (e) { if (e.fatal) throw e; failed++; log(`Arabic: ${e.message}`); }
   };
   // translation needs no batch queue: many requests at once keeps a big catch-up to minutes
   const AR_PARALLEL = Number(process.env.AR_PARALLEL || 12);
-  await runParallel(batches, AR_PARALLEL, send);
+  await runParallel(batches, AR_PARALLEL, (b) => send(b));
   // anything that came back incomplete gets one more try, one piece per request
   // (each missing text on its own, so a long text split into paragraphs can't put the list out of step)
   const short = pieces.filter((p) => Object.keys(got.get(p.id) || {}).length < Object.keys(p.fields).length);
   const singles = short.flatMap((p) => Object.entries(p.fields).filter(([k]) => !(got.get(p.id) || {})[k])
     .map(([k, v]) => ({ id: `${p.id}~${k}`, piece: p.id, fields: { [k]: v } })));
-  if (singles.length) await runParallel(singles.map((x) => [x]), AR_PARALLEL, send);
+  if (singles.length) await runParallel(singles.map((x) => [x]), AR_PARALLEL, (b) => send(b, 2));
   for (const x of singles) { const ar = got.get(x.id); if (ar) got.set(x.piece, { ...(got.get(x.piece) || {}), ...ar }); }
   const still = pieces.filter((p) => Object.keys(got.get(p.id) || {}).length < Object.keys(p.fields).length);
   log(`Arabic: ${batches.length + short.length} requests${failed ? `, ${failed} failed` : ''}; ${singles.length} texts retried one by one, ${still.length} still incomplete${still.length ? ` (e.g. missing ${Object.keys(still[0].fields).filter((k) => !(got.get(still[0].id) || {})[k]).slice(0, 4).join(', ')})` : ''}.`);
@@ -1297,7 +1299,7 @@ async function toArabic(jobs, apiKey) {
 }
 
 /** Translated already: for this very text, with nothing left out. */
-const arDone = (ar, src, fields) => ar?.src === src && Object.keys(fields).every((k) => ar[k] && !badArabic(ar[k]));
+const arDone = (ar, src, fields) => ar?.src === src && Object.keys(fields).every((k) => ar[k] && !badArabic(ar[k], 2));
 
 /** Arabic copies of the stories (most important and newest first, AR_PER_RUN a run) and of every briefing. */
 export async function arabicEdition(news, briefing, apiKey, max = AR_PER_RUN) {

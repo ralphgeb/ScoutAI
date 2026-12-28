@@ -131,9 +131,10 @@ export default {
       return r;
     }
 
-    const audio = url.pathname.match(/^\/audio\/(?:(Tech|Finance|World|Fashion)-(standard|wavenet|chirp|intro)|sample-([A-Za-z]+(?:-[A-Z])?)|hold-([0-9])|(trans-(?:Tech|Finance|World|Fashion)-(?:middle|last)-[0-9]{1,2}))\.mp3$/);
+    const audio = url.pathname.match(/^\/audio\/(?:(Tech|Finance|World|Fashion)-(standard|wavenet|chirp|intro)|sample-([A-Za-z]+(?:-[A-Z])?)|hold-([0-9])|(trans-(?:Tech|Finance|World|Fashion)-(?:middle|last)-[0-9]{1,2})|(ar-(?:(?:Tech|Finance|World|Fashion)(?:-intro)?|hold-[0-9]|trans-(?:Tech|Finance|World|Fashion)-(?:middle|last)-[0-9]{1,2})))\.mp3$/);
     if (audio && (request.method === "GET" || request.method === "HEAD")) {
-      const name = audio[5] ? `audio-${audio[5]}.mp3` : audio[4] ? `audio-hold-${audio[4]}.mp3` : audio[3] ? `audio-sample-${audio[3]}.mp3` : `audio-${audio[1]}-${audio[2]}.mp3`;
+      // audio[6]: the Arabic recordings (ar-Tech, ar-Tech-intro, ar-hold-0, ar-trans-Tech-last-1)
+      const name = audio[6] ? `audio-${audio[6]}.mp3` : audio[5] ? `audio-${audio[5]}.mp3` : audio[4] ? `audio-hold-${audio[4]}.mp3` : audio[3] ? `audio-sample-${audio[3]}.mp3` : `audio-${audio[1]}-${audio[2]}.mp3`;
       const cache = caches.default;
       const key = new Request(`https://files.scout/${name}`);
       const hit = await cache.match(key);

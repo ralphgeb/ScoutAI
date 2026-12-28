@@ -10,9 +10,11 @@ on:
     # catches up on anything missed instead of relying on exact times.
     # Checks with nothing to do take a few seconds.
     - cron: "12,42 * * * *"
-    # 6:56 Saudi time for the morning notification, and 6:02 to start the update on time.
+    # 6:56 Saudi time for the morning notification, and 5:47 to start the update on time.
     - cron: "56 3 * * *"
-    - cron: "2 3 * * *"
+    - cron: "47 2 * * *"
+    # 9:02 Saudi time, for the breaking-news check
+    - cron: "2 6 * * *"
   workflow_dispatch:          # the "Run workflow" button and the app's refresh button
     inputs:
       briefing:
@@ -23,7 +25,7 @@ on:
       mode:
         description: "full = news and stocks, stocks = stocks only (quick), prices = prices only (quickest), notify = send the morning notification now, audio = the spoken briefings only, desk = combine duplicate stories and re-rank (no new news), editor = the editor-in-chief redoes today's front page and briefings (no new news), photos = the photo desk picks sharp, fresh main pictures (no new news), samples = Chirp voices to compare at /voices, auto = whatever is due (the Scout service's 10-minute timer sends this)"
         type: choice
-        options: [full, desk, editor, arabic, photos, stocks, prices, subscribe, notify, audio, samples, gemini-samples, auto]
+        options: [full, breaking, desk, editor, arabic, photos, stocks, prices, subscribe, notify, audio, samples, gemini-samples, auto]
         default: full
       voice:
         description: "Gemini voice model for this run's spoken briefings (default = Gemini 3.8 Flash; lite = 3.8 Flash-Lite)"

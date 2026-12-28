@@ -2353,7 +2353,8 @@ const BREAKING_TOOL = {
       picks: { type: 'array', maxItems: BREAKING_MAX, items: { type: 'object', properties: {
         i: { type: 'integer', description: 'Headline number.' },
         why: { type: 'string', description: 'A few words: why it is big.' },
-      }, required: ['i', 'why'] } },
+        score: { type: 'integer', description: 'How big, 1-10: 10 = a war starts or a head of state dies; 8 = front-page news everywhere today; below 8 is not breaking news.' },
+      }, required: ['i', 'why', 'score'] } },
     },
     required: ['picks'],
   },
@@ -2374,12 +2375,12 @@ export async function breakingNews(news, briefing, feeds, seen, apiKey) {
     tools: [BREAKING_TOOL], tool_choice: { type: 'tool', name: 'record_breaking' },
     messages: [{ role: 'user', content: `Stories we already have:\n${ours}\n\nNew headlines (number | section | outlet | headline):\n${pool.map((a, i) => `${i} | ${a.section} | ${a.source} | ${a.title}`).join('\n')}` }],
   }, apiKey);
-  const picks = (input.picks || []).filter((p) => pool[p.i]).slice(0, BREAKING_MAX);
+  const picks = (input.picks || []).filter((p) => pool[p.i] && (p.score || 0) >= 8).slice(0, BREAKING_MAX);
   const done = pool.map((a) => a.link);   // every headline looked at counts as seen, so the next run doesn't redo them
   if (!picks.length) {
     log(`Breaking news: ${pool.length} headlines checked, nothing big enough.`);
   } else {
-    log(`Breaking news: ${picks.map((p) => `"${pool[p.i].title.slice(0, 70)}" (${p.why})`).join('; ')}`);
+    log(`Breaking news: ${picks.map((p) => `"${pool[p.i].title.slice(0, 70)}" (${p.score}/10, ${p.why})`).join('; ')}`);
     const arts = picks.map((p) => pool[p.i]);
     await readArticles(arts);
     const analyses = await analyseBatch(arts, [], apiKey);

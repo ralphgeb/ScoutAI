@@ -330,8 +330,15 @@ async function makeArabicAudio(key, briefing, before, log) {
   const chirp = await pickVoice(key, AR_CHIRP, AR_LANG).catch(() => null);
   const say = async (text) => {
     if ((process.env.GEMINI_API_KEY || '').trim()) {
-      try { return { mp3: await speakGemini(key, GEMINI_MODEL, text, AR_VOICE, AR_STYLE), engine: `gemini:${GEMINI_MODEL}:${AR_VOICE}` }; }
-      catch (e) { log(`Arabic voice: ${e.message}; using Chirp 3: HD instead.`); }
+      // Gemini takes 10 recordings a minute: past that it answers 429, so wait a minute and try again
+      for (let tries = 0; tries < 4; tries++) {
+        try { return { mp3: await speakGemini(key, GEMINI_MODEL, text, AR_VOICE, AR_STYLE), engine: `gemini:${GEMINI_MODEL}:${AR_VOICE}` }; }
+        catch (e) {
+          if (/ 429/.test(e.message) && tries < 3) { await new Promise((r) => setTimeout(r, 65000)); continue; }
+          log(`Arabic voice: ${e.message.slice(0, 160)}; using Chirp 3: HD instead.`);
+          break;
+        }
+      }
     }
     if (!chirp) throw new Error('no Arabic voice');
     return { mp3: await speak(key, chirp, text, AR_LANG), engine: 'chirp' };
@@ -357,7 +364,7 @@ async function makeArabicAudio(key, briefing, before, log) {
   for (const sec of ['Tech', 'Finance', 'World', 'Fashion']) {
     const mine = (out.transitions[sec] ||= {});
     for (const kind of ['middle', 'last']) {
-      mine[kind] ||= [];
+      mine[kind] = (mine[kind] || []).filter((t) => /gemini/.test(t.engine || ''));
       for (let i = 0; i < AR_TRANSITIONS[kind].length; i++) {
         if (mine[kind].some((t) => t.n === i)) continue;
         const text = AR_TRANSITIONS[kind][i].replace('{s}', AR_LINK[sec]);
@@ -369,13 +376,16 @@ async function makeArabicAudio(key, briefing, before, log) {
       }
     }
   }
-  out.hold = before.ar?.holdVersion === AR_HOLD_VERSION ? before.ar.hold || [] : [];
+  out.hold = before.ar?.holdVersion === AR_HOLD_VERSION && before.ar?.holdGemini ? before.ar.hold || [] : [];
   out.holdVersion = AR_HOLD_VERSION;
+  out.holdGemini = out.hold.length > 0;
   if (out.hold.length < AR_HOLD.length) {
     out.hold = [];
+    out.holdGemini = true;
     for (let i = 0; i < AR_HOLD.length; i++) {
       try {
         const r = await say(AR_HOLD[i]);
+        if (!/gemini/.test(r.engine)) out.holdGemini = false;
         if (await publishBinary(`audio-ar-hold-${i}.mp3`, r.mp3, 'audio/mpeg')) out.hold.push(`/audio/ar-hold-${i}.mp3`);
       } catch (e) { log(`Arabic hold-on line ${i} skipped: ${e.message}`); }
     }
